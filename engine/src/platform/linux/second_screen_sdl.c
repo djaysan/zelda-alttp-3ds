@@ -78,6 +78,7 @@ int  SS_GetModule(void);
 bool SS_IsIndoors(void);
 void SS_ReadSram(uint8_t *out, int n);
 int  SS_GetEquippedSlot(void);
+int  SS_GetEquippedSlotX(void);
 int SS_GetInventorySize(void);
 int SS_GetInventorySlot(int slot);
 int  SS_GetDungeon(void);
@@ -130,9 +131,19 @@ enum {
   COL_BG_MENU     = COL(24, 28, 22),   // stand-ins for the tiled theme textures
   COL_BG_STONE    = COL(52, 58, 70),
   COL_BG_PARCH    = COL(214, 188, 138),
+  // A Link Between Worlds skin
+  COL_WOOD        = COL(74, 44, 24),     // stand-in when the wood tile is missing
+  COL_INK         = COL(27, 29, 36),     // dark text on stone tablets
+  COL_INK_LIT     = COL(170, 175, 186),  // its engraved highlight
+  COL_PARCH_INK   = COL(58, 42, 18),
+  COL_PARCH_EDGE  = COL(138, 106, 44),
+  COL_RIM_DARK    = COL(42, 26, 12),
+  COL_RIM_BROWN   = COL(122, 84, 24),
+  COL_RIM_GOLD    = COL(227, 182, 76),
+  COL_SHADOW      = COL(26, 16, 10),
 };
 
-enum { TAB_MAP, TAB_ITEMS, TAB_GEAR, TAB_SETTINGS };
+enum { TAB_MAP, TAB_ITEMS, TAB_GEAR, TAB_SETTINGS, TAB_GUIDE };
 enum { MODE_GAME, MODE_TITLE, MODE_CINEMA };
 
 typedef struct { float x, y, w, h; } RectFS;
@@ -202,6 +213,8 @@ static SDL_Texture *tex_native_font, *tex_native_font_large, *tex_native_font_me
 static SDL_Texture *tex_map[2], *tex_icons, *tex_glyphs, *tex_letters, *tex_face;
 static SDL_Texture *tex_floor, *tex_mapicons;
 static SDL_Texture *tex_bg_menu, *tex_bg_parch, *tex_bg_stone;
+static SDL_Texture *tex_bg_wood, *tex_ui_icons, *tex_heart_scratch;  // skin; Old hearts layer
+static SDL_Texture *tex_guide_font;                    // 6x9 reading font for the GUIDE tab
 static SDL_Texture *tex_dungeon_bg;
 static int dungeon_bg_id=-1;
 #ifdef __3DS__
@@ -242,7 +255,7 @@ static void rebuild_renderer(int w2, int h2);
 static bool ss_needs_rebuild;
 
 // touch rects recomputed every draw, used by the tap handler
-static RectFS map_area_r, tab_items_r, tab_gear_r, tab_map_r, tab_settings_r, y_ring_r;
+static RectFS map_area_r, tab_items_r, tab_gear_r, tab_map_r, tab_guide_r, tab_settings_r, y_ring_r;
 static bool update_mode, update_confirm, update_show_notes;
 static unsigned update_page;
 static RectFS update_release_r, update_prev_r, update_next_r;
@@ -307,7 +320,7 @@ static uint32_t load_flash_until;
 static int load_result = -1;
 static RectFS plaque_r[16];
 static int    plaque_floor[16], plaque_count;
-static float  grid_x, grid_y, grid_cell;
+static float  grid_x, grid_y, grid_cell, grid_row_h;
 static int    ss_diag_current_fps;
 static int    ss_diag_average_fps;
 #ifdef __3DS__
@@ -561,6 +574,269 @@ static void draw_tiny_text(const char *s, float x, float y, float sc, uint32_t c
   }
 }
 
+static void draw_tiled(SDL_Texture *t, int tw, int th, RectFS r, uint32_t fallback);
+// ---- A Link Between Worlds skin: wood ground, parchment, stone tablets, gold
+// rims. Layout is in 3DS pixels (320x240).
+static uint32_t mix_col(uint32_t a, uint32_t b, float t) {
+  uint32_t out = 0xff000000u;
+  for (int sh = 0; sh < 24; sh += 8) {
+    float ca = (float)((a >> sh) & 0xff), cb = (float)((b >> sh) & 0xff);
+    out |= (uint32_t)(ca + (cb - ca) * t + 0.5f) << sh;
+  }
+  return out;
+}
+
+static void fill_round_grad(float x, float y, float w, float h, float rad,
+                            uint32_t top, uint32_t mid, uint32_t bot,
+                            uint32_t hl, uint32_t sh) {
+  int left = (int)floorf(x + 0.5f), ty = (int)floorf(y + 0.5f);
+  int width = (int)floorf(x + w + 0.5f) - left;
+  int height = (int)floorf(y + h + 0.5f) - ty;
+  if (width <= 0 || height <= 0) return;
+  int r = (int)floorf(rad + 0.5f);
+  if (r < 0) r = 0;
+  if (r > width / 2) r = width / 2;
+  if (r > height / 2) r = height / 2;
+  for (int row = 0; row < height; row++) {
+    int d = row < r ? r - row : row >= height - r ? row - (height - r) + 1 : 0;
+    int inset = 0;
+    if (d > 0) {
+      float dy = d - 0.5f;
+      inset = (int)ceilf(r - sqrtf((float)r * r - dy * dy) - 0.5f);
+    }
+    float t = height > 1 ? row / (float)(height - 1) : 0;
+    uint32_t c = t < 0.6f ? mix_col(top, mid, t / 0.6f) : mix_col(mid, bot, (t - 0.6f) / 0.4f);
+    if (hl && row == 0) c = hl;
+    if (sh && row >= height - 2) c = sh;
+    fill_rect(left + inset, ty + row, width - 2 * inset, 1, c);
+  }
+}
+
+static void disc(float cx, float cy, float d, uint32_t c) {
+  fill_round(cx - d / 2, cy - d / 2, d, d, d / 2, c);
+}
+
+// Baked Nunito ExtraBold label font (ui_font_{large,small}.png): white glyphs
+// tinted per call. It holds A-Z, digits and a little punctuation; any other
+// text (accents, Cyrillic, Japanese, Chinese) uses the port's native font.
+enum { FONT_LARGE, FONT_SMALL };
+typedef struct UiFont {
+  SDL_Texture *tex;
+  int cell_w, cell_h, cols, cap_top, pad, space;
+  const unsigned char *advance;
+} UiFont;
+static UiFont ui_font[2] = {
+  {NULL, SS_FONT_LARGE_CELL_W, SS_FONT_LARGE_CELL_H, SS_FONT_LARGE_COLS,
+   SS_FONT_LARGE_CAP_TOP, SS_FONT_LARGE_PAD, SS_FONT_LARGE_SPACE, kSS_FontLargeAdvance},
+  {NULL, SS_FONT_SMALL_CELL_W, SS_FONT_SMALL_CELL_H, SS_FONT_SMALL_COLS,
+   SS_FONT_SMALL_CAP_TOP, SS_FONT_SMALL_PAD, SS_FONT_SMALL_SPACE, kSS_FontSmallAdvance},
+};
+
+// Sheet index of a character; lower case maps to upper case except the x of "x5".
+static int ui_glyph(char ch) {
+  if (ch >= 'a' && ch <= 'z' && ch != 'x') ch -= 'a' - 'A';
+  const char *p = ch ? strchr(kSS_FontChars, ch) : NULL;
+  return p ? (int)(p - kSS_FontChars) : -1;
+}
+static bool ui_font_covers(const char *s, int font) {
+  if (!ui_font[font].tex) return false;
+  for (; *s; s++)
+    if (*s != ' ' && ui_glyph(*s) < 0) return false;
+  return true;
+}
+
+static float ui_text_width(const char *s, int font, int spacing) {
+  if (!ui_font_covers(s, font)) return tiny_text_width(s, 1);
+  const UiFont *f = &ui_font[font];
+  float w = 0;
+  for (const char *c = s; *c; c++) {
+    int g = ui_glyph(*c);
+    w += (g >= 0 ? f->advance[g] : f->space) + (c[1] ? spacing : 0);
+  }
+  return w;
+}
+
+static void ui_text(const char *s, float x, float y, int font, uint32_t color, int spacing) {
+  if (!ui_font_covers(s, font)) {
+    draw_tiny_text(s, x, y, 1, color);
+    return;
+  }
+  const UiFont *f = &ui_font[font];
+  SDL_SetTextureColorMod(f->tex, (color >> 16) & 0xff, (color >> 8) & 0xff, color & 0xff);
+  float cx = floorf(x + 0.5f), cy = floorf(y + 0.5f) - f->cap_top;
+  for (; *s; s++) {
+    int gi = ui_glyph(*s);
+    if (gi >= 0) {
+      SDL_Rect src = {gi % f->cols * f->cell_w, gi / f->cols * f->cell_h, f->cell_w, f->cell_h};
+      SDL_FRect dst = {cx - f->pad, cy, (float)f->cell_w, (float)f->cell_h};
+      SDL_RenderCopyF(ss_r, f->tex, &src, &dst);
+    }
+    cx += (gi >= 0 ? f->advance[gi] : f->space) + spacing;
+  }
+}
+
+static void ui_text_center(const char *s, float cx, float y, int font,
+                           uint32_t color, uint32_t shadow, int spacing) {
+  float x = floorf(cx - ui_text_width(s, font, spacing) / 2 + 0.5f);
+  if (shadow && ui_font_covers(s, font)) ui_text(s, x, y + 1, font, shadow, spacing);
+  ui_text(s, x, y, font, color, spacing);
+}
+
+static void draw_strip(RectFS r) {
+  fill_round(r.x, r.y + 1, r.w, r.h, 4, COL_SHADOW);
+  fill_round(r.x, r.y, r.w, r.h, 4, COL_PARCH_EDGE);
+  fill_round(r.x + 1, r.y + 1, r.w - 2, r.h - 2, 3, COL(249, 237, 200));
+  fill_round_grad(r.x + 2, r.y + 2, r.w - 4, r.h - 4, 2, COL(240, 225, 184),
+                  COL(229, 210, 158), COL(220, 198, 140), 0, 0);
+}
+
+static void draw_ground(SDL_Rect clip) {
+  SDL_RenderSetClipRect(ss_r, &clip);
+  if (!tex_bg_wood) fill_rect(clip.x, clip.y, clip.w, clip.h, COL_WOOD);
+  int tw = kSSTexWood_W * 2, th = kSSTexWood_H * 2;
+  for (int y = clip.y / th * th; tex_bg_wood && y < clip.y + clip.h; y += th)
+    for (int x = clip.x / tw * tw; x < clip.x + clip.w; x += tw) {
+      SDL_FRect dst = {(float)x, (float)y, (float)tw, (float)th};
+      SDL_RenderCopyF(ss_r, tex_bg_wood, NULL, &dst);
+    }
+  SDL_RenderSetClipRect(ss_r, NULL);
+}
+
+static void draw_parchment(RectFS r) {
+  fill_round(r.x, r.y + 2, r.w, r.h, 6, COL_SHADOW);
+  fill_round(r.x, r.y, r.w, r.h, 6, COL_PARCH_EDGE);
+  RectFS in = {r.x + 2, r.y + 2, r.w - 4, r.h - 4};
+  draw_tiled(tex_bg_parch, kSSTexParch_W, kSSTexParch_H, in, COL_BG_PARCH);
+  draw_frame(in.x, in.y, in.w, in.h, 1, COL(249, 237, 200));
+  for (int i = 0; i < 12; i++) {
+    float t = i / 11.0f;
+    uint32_t c = t < 0.55f ? mix_col(COL(169, 138, 78), COL(232, 215, 168), t / 0.55f)
+                           : mix_col(COL(232, 215, 168), COL(201, 176, 120), (t - 0.55f) / 0.45f);
+    fill_rect(in.x + i, in.y, 1, in.h, i == 11 ? mix_col(c, COL(0, 0, 0), 0.15f) : c);
+  }
+}
+
+static void draw_plaque(RectFS r) {
+  fill_round(r.x, r.y + 1, r.w, r.h, 5, COL(0, 0, 0));
+  fill_round(r.x, r.y, r.w, r.h, 5, COL_RIM_BROWN);
+  fill_round(r.x + 1, r.y + 1, r.w - 2, r.h - 2, 4, COL(90, 58, 24));
+  fill_round_grad(r.x + 2, r.y + 2, r.w - 4, r.h - 4, 3, COL(45, 28, 16),
+                  COL(32, 19, 10), COL(26, 15, 8), 0, 0);
+}
+
+static void draw_tablet(RectFS r, bool active, float rad) {
+  fill_round(r.x, r.y + 1, r.w, r.h, rad, COL(0, 0, 0));
+  if (active)
+    fill_round_grad(r.x, r.y, r.w, r.h, rad, COL(243, 210, 124), COL(212, 164, 63),
+                    COL(169, 120, 42), COL(255, 240, 192), COL(110, 74, 20));
+  else
+    fill_round_grad(r.x, r.y, r.w, r.h, rad, COL(142, 148, 162), COL(92, 99, 115),
+                    COL(69, 75, 88), COL(192, 196, 207), COL(43, 47, 56));
+}
+
+// Engraved label on a stone tablet (dark ink) or a gold one (brown ink).
+static void draw_tablet_label(RectFS r, const char *s, bool active) {
+  ui_text_center(s, r.x + r.w / 2, floorf(r.y + r.h / 2 - 4), FONT_LARGE,
+                 active ? COL(42, 26, 8) : COL_INK, active ? COL(255, 236, 170) : COL_INK_LIT, 1);
+}
+
+static void draw_ribbon(const char *s, float cx, float y) {
+  float tw = ui_text_width(s, FONT_LARGE, 2);
+  RectFS r = {floorf(cx - tw / 2 - 15 + 0.5f), y, floorf(tw + 30 + 0.5f), 20};
+  fill_round(r.x, r.y + 1, r.w, r.h, 3, COL_SHADOW);
+  fill_round(r.x, r.y, r.w, r.h, 3, COL_PARCH_EDGE);
+  fill_round_grad(r.x + 1, r.y + 1, r.w - 2, r.h - 2, 2, COL(242, 227, 187),
+                  COL(228, 208, 158), COL(217, 194, 138), 0, 0);
+  ui_text(s, r.x + 15, r.y + 6, FONT_LARGE, COL_PARCH_INK, 2);
+}
+
+static void draw_ui_icon(int icon, float x, float y, bool big) {
+  if (!tex_ui_icons) return;
+  int sz = big ? SS_UI_ICON_CELL : SS_UI_ICON_CELL / 2;
+  SDL_Rect src = {icon * SS_UI_ICON_CELL, big ? 0 : SS_UI_ICON_CELL, sz, sz};
+  SDL_FRect dst = {x, y, (float)sz, (float)sz};
+  SDL_RenderCopyF(ss_r, tex_ui_icons, &src, &dst);
+}
+
+static void draw_key_badge(float cx, float cy, const char *key) {
+  disc(cx, cy, 16, COL_RIM_GOLD);
+  disc(cx, cy, 14, COL(26, 16, 10));
+  ui_text_center(key, cx, cy - 3, FONT_SMALL, COL_RIM_GOLD, 0, 0);
+}
+
+static void draw_heart(int glyph, int x, int y) {
+  static const int kHeart[3] = {SS_UI_HEART_OFF, SS_UI_HEART_HALF, SS_UI_HEART};
+  if (!tex_ui_icons) return;
+  SDL_Rect src = {kHeart[glyph] * SS_UI_ICON_CELL + 1, SS_UI_ICON_CELL + 1, 11, 11};
+  SDL_Rect dst = {x, y, 11, 11};
+  SDL_RenderCopy(ss_r, tex_ui_icons, &src, &dst);
+}
+
+enum { SLOT_GOLD, SLOT_CELL, SLOT_EMPTY, SLOT_SELECTED };
+static void draw_round_slot(float x, float y, float d, int style) {
+  float cx = x + d / 2, cy = y + d / 2, r = d / 2;
+  uint32_t lit = COL(58, 38, 20), dark = COL(27, 17, 10);
+  if (style == SLOT_GOLD) {            // X/Y/B slots and the map zoom button
+    disc(cx, cy + 2, d + 10, COL(18, 11, 6));
+    disc(cx, cy, d + 10, COL_RIM_DARK);
+    disc(cx, cy, d + 8, COL_RIM_GOLD);
+    disc(cx, cy, d + 4, COL_RIM_BROWN);
+  } else if (style == SLOT_SELECTED) { // equipped item: bright gold ring and glow
+    disc(cx, cy, d + 14, COL(104, 76, 34));
+    disc(cx, cy, d + 10, COL(158, 120, 52));
+    disc(cx, cy, d + 8, COL(255, 242, 192));
+    disc(cx, cy, d + 6, COL_RIM_GOLD);
+    disc(cx, cy, d + 2, COL_RIM_DARK);
+    lit = COL(46, 29, 16); dark = COL(22, 13, 7);
+  } else if (style == SLOT_CELL) {
+    disc(cx, cy, d + 6, COL(26, 16, 10));
+    disc(cx, cy, d + 4, COL_RIM_BROWN);
+    disc(cx, cy, d + 2, COL_RIM_DARK);
+    lit = COL(46, 29, 16); dark = COL(22, 13, 7);
+  } else {                             // not owned: dim ring, dull centre
+    disc(cx, cy, d + 6, COL(48, 29, 15));
+    disc(cx, cy, d + 4, COL(66, 46, 25));
+    disc(cx, cy, d + 2, COL(55, 35, 18));
+    lit = COL(50, 32, 18); dark = COL(41, 25, 13);
+  }
+  // centre lit from 35% of its height
+  disc(cx, cy, d, dark);
+  disc(cx, cy - r * 0.3f, r * 1.36f, mix_col(dark, lit, 0.5f));
+  disc(cx, cy - r * 0.3f, r * 0.7f, lit);
+}
+
+// ROM sprite with a soft drop shadow: once 1 px lower in dark brown, then normal.
+static void copy_with_shadow(SDL_Texture *t, const SDL_Rect *src, SDL_FRect dst) {
+  if (!t) return;
+  SDL_FRect below = {dst.x, dst.y + 1, dst.w, dst.h};
+  SDL_SetTextureColorMod(t, 26, 16, 8);
+  SDL_SetTextureAlphaMod(t, 200);
+  SDL_RenderCopyF(ss_r, t, src, &below);
+  SDL_SetTextureColorMod(t, 255, 255, 255);
+  SDL_SetTextureAlphaMod(t, 255);
+  SDL_RenderCopyF(ss_r, t, src, &dst);
+}
+// Item art: the 14 px inside of a 16 px icon cell, scaled to size.
+static void draw_item_icon(int cell, float x, float y, float size) {
+  if (cell < 0) return;
+  SDL_Rect src = {(cell % SS_ICON_COLS) * 16 + 1, (cell / SS_ICON_COLS) * 16 + 1, 14, 14};
+  copy_with_shadow(tex_icons, &src, (SDL_FRect){x, y, size, size});
+}
+// Gear art: the whole 16 px icon cell at 1x.
+static void draw_gear_icon(int cell, float x, float y) {
+  if (cell < 0) return;
+  SDL_Rect src = {(cell % SS_ICON_COLS) * 16, (cell / SS_ICON_COLS) * 16, 16, 16};
+  copy_with_shadow(tex_icons, &src, (SDL_FRect){x, y, 16, 16});
+}
+// Icon cell of inventory slot 1..20 (24 with the extra bottle row), or -1.
+static int item_cell(int slot) {
+  int packed = SS_GetInventorySlot(slot);
+  if (packed < 0) return -1;
+  int kind = packed >> 8, lv = packed & 255;
+  if (lv > kSS_ItemMaxLevel[kind]) lv = kSS_ItemMaxLevel[kind];
+  return kSS_ItemCell[kind][lv];
+}
+
 static void draw_number(int value, int digits, float x, float y, float s, bool yellow) {
   static const int kD[10]  = {SS_GLYPH_DIGIT0, SS_GLYPH_DIGIT1, SS_GLYPH_DIGIT2, SS_GLYPH_DIGIT3, SS_GLYPH_DIGIT4,
                               SS_GLYPH_DIGIT5, SS_GLYPH_DIGIT6, SS_GLYPH_DIGIT7, SS_GLYPH_DIGIT8, SS_GLYPH_DIGIT9};
@@ -574,15 +850,8 @@ static void draw_number(int value, int digits, float x, float y, float s, bool y
 
 // ALttP menu-style box: black fill, colored double border, corner dots
 static void menu_box(RectFS r, uint32_t border) {
-  fill_round(r.x, r.y, r.w, r.h, 10 * u, COL_BOX);
-  fill_round(r.x + 3 * u, r.y + 3 * u, r.w - 6 * u, r.h - 6 * u, 8 * u, border);
-  fill_round(r.x + 7 * u, r.y + 7 * u, r.w - 14 * u, r.h - 14 * u, 6 * u, COL(200, 200, 200));
-  fill_round(r.x + 9 * u, r.y + 9 * u, r.w - 18 * u, r.h - 18 * u, 6 * u, COL_BOX);
-  float d = 3.5f * u;
-  fill_circle(r.x + 8 * u, r.y + 8 * u, d, COL(255, 255, 255));
-  fill_circle(r.x + r.w - 8 * u, r.y + 8 * u, d, COL(255, 255, 255));
-  fill_circle(r.x + 8 * u, r.y + r.h - 8 * u, d, COL(255, 255, 255));
-  fill_circle(r.x + r.w - 8 * u, r.y + r.h - 8 * u, d, COL(255, 255, 255));
+  // ponytail: the ALBW skin draws panels straight on the wood ground.
+  (void)r; (void)border;
 }
 static void slot_bg(float x, float y, float size) {
   fill_round(x, y, size, size, 10 * u, COL(70, 70, 70));
@@ -651,6 +920,30 @@ static bool try_load_art(void) {
   if (!tex_bg_menu)  tex_bg_menu  = make_tex(kSSTexMenu_W, kSSTexMenu_H, kSSTexMenu, false);
   if (!tex_bg_parch) tex_bg_parch = make_tex(kSSTexParch_W, kSSTexParch_H, kSSTexParch, false);
   if (!tex_bg_stone) tex_bg_stone = make_tex(kSSTexStone_W, kSSTexStone_H, kSSTexStone, false);
+  if (!tex_bg_wood) {
+    // the shared wood tile is a light plank; darken it once for the ground
+    static uint32_t wood[kSSTexWood_W * kSSTexWood_H];
+    for (int i = 0; i < kSSTexWood_W * kSSTexWood_H; i++) {
+      uint32_t c = kSSTexWood[i];
+      wood[i] = 0xff000000u | (((c >> 16) & 0xff) * 9 / 16) << 16 |
+                (((c >> 8) & 0xff) * 9 / 16) << 8 | (c & 0xff) * 9 / 16;
+    }
+    tex_bg_wood = make_tex(kSSTexWood_W, kSSTexWood_H, wood, false);
+  }
+  if (!tex_ui_icons) tex_ui_icons = make_tex(kSSUiIcons_W, kSSUiIcons_H, kSSUiIcons, true);
+  if (!tex_guide_font) tex_guide_font = make_tex(kSSGuideFont_W, kSSGuideFont_H, kSSGuideFont, true);
+  if (!ui_font[FONT_LARGE].tex)
+    ui_font[FONT_LARGE].tex = make_tex(kSSUiFontLarge_W, kSSUiFontLarge_H, kSSUiFontLarge, true);
+  if (!ui_font[FONT_SMALL].tex)
+    ui_font[FONT_SMALL].tex = make_tex(kSSUiFontSmall_W, kSSUiFontSmall_H, kSSUiFontSmall, true);
+#ifdef __3DS__
+  // Old retained hearts put each cell's background back through this texture.
+  if (!ss_is_new_3ds && !tex_heart_scratch) {
+    tex_heart_scratch = SDL_CreateTexture(ss_r, SDL_PIXELFORMAT_ARGB8888,
+                                          SDL_TEXTUREACCESS_STATIC, 12, 12);
+    if (tex_heart_scratch) SDL_SetTextureBlendMode(tex_heart_scratch, SDL_BLENDMODE_NONE);
+  }
+#endif
   ensure_cinema_art();
 
   // cheap probe: the engine hasn't parsed zelda3_assets.dat yet
@@ -707,19 +1000,20 @@ static void draw_cinema(void) {
 static void draw_pixel_box(RectFS rect,bool fill);
 
 static void draw_map_zoom_button(RectFS r) {
-  int size=28,bx=lroundf(r.x+7),by=lroundf(r.y+7);
-  draw_pixel_box((RectFS){bx,by,size,size},true);
-  const uint16_t *mask=whole_map?kNativeUiZoomPlus16:kNativeUiZoomMinus16;
-  for(int y=0;y<16;y++)for(int x=0;x<16;x++)
-    if(mask[y]&(1u<<(15-x)))fill_rect(bx+6+x,by+6+y,1,1,COL(255,255,255));
-
+  int size = 22, length = 10, thickness = 2;
+  int bx = (int)lroundf(r.x + 24), by = (int)lroundf(r.y + 13);
+  draw_round_slot(bx, by, size, SLOT_GOLD);
+  SDL_Rect horizontal = {bx + (size - length) / 2, by + (size - thickness) / 2, length, thickness};
+  SDL_Rect vertical = {bx + (size - thickness) / 2, by + (size - length) / 2, thickness, length};
+  set_color(COL_RIM_GOLD);
+  SDL_RenderFillRect(ss_r, &horizontal);
+  if (whole_map) SDL_RenderFillRect(ss_r, &vertical);
 }
 
 static void draw_overworld(RectFS r, int link_x, int link_y, int area) {
-  menu_box(r,COL_BOX_BORDER);
-
-  float pad = 8 * u;
-  RectFS m = {r.x + pad, r.y + pad, r.w - 2 * pad, r.h - 2 * pad};
+  // parchment scroll; the live map sits in an inset right of the curl
+  draw_parchment(r);
+  RectFS m = {r.x + 20, r.y + 9, r.w - 26, r.h - 18};
 
   bool dark = (area & 0x40) != 0;
   SDL_Texture *map = tex_map[dark ? 1 : 0];
@@ -773,6 +1067,7 @@ static void draw_overworld(RectFS r, int link_x, int link_y, int area) {
   SDL_Rect fdst = {(int)lroundf(fx-face_size/2), (int)lroundf(fy-face_size/2+bob), face_size, face_size};
   SDL_RenderCopy(ss_r, tex_face, NULL, &fdst);
   SDL_RenderSetClipRect(ss_r, NULL);
+  draw_frame(m.x, m.y, m.w, m.h, 1, COL(92, 70, 34));
 
   draw_map_zoom_button(r);
 }
@@ -782,72 +1077,77 @@ static void draw_dungeon(RectFS r, int link_x, int link_y, int room, int dungeon
   int floor = (int8_t)(dungeon_info >> 8);
   Dungeon *d = (palace >= 0 && palace < 14) ? &dungeons[palace] : NULL;
 
-  menu_box(r, COL_BOX_BORDER);
-  SDL_Rect old_clip;SDL_bool had_clip=SDL_RenderIsClipEnabled(ss_r);
-  SDL_RenderGetClipRect(ss_r,&old_clip);
-  SDL_Rect inside={(int)r.x+5,(int)r.y+5,(int)r.w-10,(int)r.h-10};
-  if(had_clip)SDL_IntersectRect(&inside,&old_clip,&inside);
-  SDL_RenderSetClipRect(ss_r,&inside);draw_dungeon_background(palace);
-  SDL_RenderSetClipRect(ss_r,had_clip?&old_clip:NULL);
+  // parchment scroll, dungeon name on a ribbon
+  draw_parchment(r);
+  draw_ribbon(UI_DungeonName(d ? palace : -1), r.x + 2 + (r.w - 4) * 0.58f, r.y + 8);
+  if (!d) return;
 
-  const char *name = UI_DungeonName(d ? palace : -1);
-  int title_lines=draw_wrapped_center(name,(RectFS){r.x+14*u,r.y+28*u,r.w-28*u,80*u},2,COL(255,255,255));
-  float content_top=(title_lines>1?116:82)*u;
-  if (!d || d->floors <= 0) return;
   if (view_floor_touched_at && SDL_GetTicks() - view_floor_touched_at > 6000) {
-    view_floor_offset = 0; view_floor_touched_at = 0;
+    view_floor_offset = 0;
+    view_floor_touched_at = 0;
   }
   int li = floor + view_floor_offset + d->basements;
   if (li < 0) li = 0;
-  if (li >= d->floors) li = d->floors - 1;
+  if (li > d->floors - 1) li = d->floors - 1;
   int view_floor = li - d->basements;
-  // Tall dungeons use two columns; all floors stay inside the touch panel.
-  int cols = d->floors > 5 ? 2 : 1, rows = (d->floors + cols - 1) / cols;
-  float gap = 6*u, pw = cols == 1 ? 100*u : 72*u;
-  float available_h = r.h-content_top-16*u;
-  float left_w=cols*pw+(cols-1)*gap;
-  float map_capacity=r.w-left_w-56*u;
-  float size=80*fmaxf(1,floorf(fminf(map_capacity,available_h)/80));
-  // Balance the two outer margins using the visible map frame (not its
-  // inner texture). Leave approximately the same space between both groups.
-  float outer=floorf((r.w-left_w-(size+8))/3);
-  float px0=r.x+outer;
-  float gx=r.x+r.w-outer-size-4;
-  float ph=fminf(48*u,floorf((available_h-(rows-1)*gap)/rows));
-  float block_h=rows*ph+(rows-1)*gap;
-  float py0=roundf(r.y+content_top+(available_h-block_h)/2);
-  plaque_count = 0;
-  for (int f=d->floors-1;f>=0;f--) {
-    int i=plaque_count, fl=f-d->basements;
-    RectFS *pr=&plaque_r[i];
-    *pr=(RectFS){px0+(i%cols)*(pw+gap),py0+(i/cols)*(ph+gap),pw,ph};
-    plaque_floor[plaque_count++]=fl;
-    bool selected=fl==view_floor;
-    fill_round(pr->x,pr->y,pr->w,pr->h,3,selected?COL_GOLD:COL_GOLD_DARK);
-    fill_round(pr->x+1,pr->y+1,pr->w-2,pr->h-2,2,selected?COL(46,40,16):COL(24,28,22));
-    char label[16];
-    if(fl>=0)snprintf(label,sizeof(label),"%dF",fl+1);
-    else snprintf(label,sizeof(label),"B%d",-fl);
-    bool face=fl==floor && ph>=18 && text_width(label,1)+20<=pw-4;
-    float label_x=face?pr->x+pr->w-4-text_width(label,1):pr->x+(pr->w-text_width(label,1))/2;
-    draw_text(label,label_x,roundf(pr->y+(pr->h-7)/2),1);
-    if(face) {
-      SDL_Rect marker={(int)pr->x+3,(int)roundf(pr->y+(pr->h-16)/2),16,16};
-      SDL_RenderCopy(ss_r,tex_face,NULL,&marker);
-    }
-  }
-  float gy=roundf(py0+(block_h-size)/2);
-  float cell=size/5;
-  fill_round(gx-4,gy-4,size+8,size+8,4,COL_GOLD_DARK);
-  fill_rect(gx-2,gy-2,size+4,size+4,COL(20,24,20));
-  const uint8_t *lay=d->layout[li];
 
-  // the floor's rooms with the game's own map tiles
-  static uint32_t floor_buf[80 * 80];
-  if (!SS_RenderDungeonFloor(palace, li, floor_buf)) return;
-  SDL_UpdateTexture(tex_floor, NULL, floor_buf, 80 * 4);
-  SDL_FRect fdst = {gx, gy, 5 * cell, 5 * cell};
-  SDL_RenderCopyF(ss_r, tex_floor, NULL, &fdst);
+  // wooden floor tabs down the left: the viewed floor blue, Link's face beside
+  // his own floor. A tab's touch area also covers its gaps.
+  plaque_count = 0;
+  float pitch = d->floors > 6 ? 136.0f / d->floors : 20;
+  float ph = pitch - 4 < 16 ? pitch - 4 : 16, pw = 30;
+  float px0 = r.x + 26, py0 = r.y + 36;
+  for (int f = d->floors - 1; f >= 0; f--) {
+    int fl = f - d->basements;
+    if (plaque_count >= 16) break;
+    RectFS tabr = {px0, floorf(py0 + 0.5f), pw, ph};
+    plaque_r[plaque_count] = (RectFS){px0 - 10, py0 - (pitch - ph) / 2, pw + 14, pitch};
+    plaque_floor[plaque_count] = fl;
+    plaque_count++;
+    bool sel = (fl == view_floor);
+    fill_round(tabr.x, tabr.y, tabr.w, tabr.h, 3, sel ? COL(27, 58, 104) : COL_RIM_DARK);
+    if (sel)
+      fill_round_grad(tabr.x + 1, tabr.y + 1, tabr.w - 2, tabr.h - 2, 2, COL(90, 160, 240),
+                      COL(62, 122, 204), COL(44, 94, 168), 0, 0);
+    else
+      fill_round_grad(tabr.x + 1, tabr.y + 1, tabr.w - 2, tabr.h - 2, 2, COL(107, 63, 34),
+                      COL(90, 53, 28), COL(74, 44, 24), 0, 0);
+    char label[16];
+    if (fl >= 0) snprintf(label, sizeof(label), "%dF", fl + 1);
+    else snprintf(label, sizeof(label), "B%d", -fl);
+    ui_text_center(label, tabr.x + tabr.w / 2, tabr.y + floorf((tabr.h - 6) / 2), FONT_SMALL,
+                   sel ? COL(255, 255, 255) : COL(232, 215, 168), 0, 1);
+    if (fl == floor) {
+      SDL_FRect fdst = {tabr.x - 17, tabr.y + tabr.h / 2 - 8, 16, 16};
+      SDL_RenderCopyF(ss_r, tex_face, NULL, &fdst);
+    }
+    py0 += pitch;
+  }
+
+  // slate inset with one rounded tile per room: visited rooms blue, rooms
+  // known only from the map item dim, Link's room gold.
+  // ponytail: the ROM's per-quadrant room shapes are not drawn.
+  RectFS g = {r.x + 60, r.y + 30, 150, 130};
+  fill_round(g.x, g.y, g.w, g.h, 4, COL(22, 24, 30));
+  fill_round_grad(g.x + 1, g.y + 1, g.w - 2, g.h - 2, 3, COL(44, 49, 60),
+                  COL(36, 40, 50), COL(31, 35, 43), 0, 0);
+  const uint8_t *lay = d->layout[li];
+  float cell = 24;
+  float gx = g.x + 15, gy = g.y + 5;
+  bool have_map = (sram16(0x68) & (0x8000 >> palace)) != 0;
+  for (int i = 0; i < 25; i++) {
+    int v = lay[i];
+    if (v == 0x0F) continue;
+    bool is_cur = (v == (room & 0xFF)) && view_floor == floor;
+    if (!is_cur && !(dung_flag(v) & 0xF) && !have_map) continue;
+    float x = gx + (i % 5) * cell + 3, y = gy + (i / 5) * cell + 3;
+    uint32_t edge = COL(31, 79, 148), top = COL(127, 182, 246), bot = COL(74, 142, 224);
+    if (is_cur) { edge = COL_RIM_BROWN; top = COL(255, 224, 138); bot = COL(224, 168, 60); }
+    else if (!(dung_flag(v) & 0xF)) { edge = COL(34, 56, 90); top = COL(84, 112, 152); bot = COL(58, 84, 120); }
+    fill_round(x, y, 18, 18, 3, edge);
+    fill_round_grad(x + 1, y + 1, 16, 16, 2, top, mix_col(top, bot, 0.6f), bot,
+                    mix_col(top, COL(255, 255, 255), 0.4f), 0);
+  }
 
   // overlay sprites: blinking here-dot + boss skull
   static uint32_t icon_buf[32 * 8];
@@ -875,7 +1175,6 @@ static void draw_dungeon(RectFS r, int link_x, int link_y, int room, int dungeon
       }
     }
     if (is_cur) {
-      draw_frame(x + 1.5f * u, y + 1.5f * u, cell - 3 * u, cell - 3 * u, 3 * u, COL_GOLD);
       if (icons) {
         int p = kDotPalette[(frame >> 2) & 3];
         float sx = x + (((link_x & 0x1E0) >> 5) - 3) * ms;
@@ -889,32 +1188,22 @@ static void draw_dungeon(RectFS r, int link_x, int link_y, int room, int dungeon
 }
 
 static void draw_items(RectFS r) {
-  menu_box(r, COL_BOX_BORDER);
-  draw_text(UI_Text(kUi_Items), r.x + (r.w - text_width(UI_Text(kUi_Items), 3 * u)) / 2,
-            r.y + 28 * u, 3 * u);
-  int count=SS_GetInventorySize(),cols=count==24?6:5;
-  const int gap=3;
-  int frame=floorf(fminf((r.w-16-(cols-1)*gap)/cols,(r.h-44-3*gap)/4));
-  grid_cell=frame+gap;
-  grid_x=roundf(r.x+(r.w-(cols*frame+(cols-1)*gap))/2);
-  grid_y=roundf(r.y+34+(r.h-42-(4*frame+3*gap))/2);
+  draw_ribbon(UI_Text(kUi_Items), r.x + r.w / 2, 4);
+  // round cells, 5x4 (6x4 with the extra bottle row); touch splits the gaps
+  int count = SS_GetInventorySize(), cols = count == 24 ? 6 : 5;
+  float d = cols == 6 ? 26 : 32;
+  grid_cell = cols == 6 ? 37 : 44; grid_row_h = 38;
+  float x0 = r.x + floorf((r.w - (cols - 1) * grid_cell - d) / 2);
+  grid_x = x0 - (grid_cell - d) / 2; grid_y = 24 - 3;
+
   int equipped = SS_GetEquippedSlot();
+  bool flash = SDL_GetTicks() < tap_flash_until;
   for (int i = 0; i < count; i++) {
-    float x = grid_x + (i % cols) * grid_cell, y = grid_y + (i / cols) * grid_cell;
-    bool selected = i + 1 == equipped;
-    RectFS slot = {x,y,frame,frame};
-    fill_round(slot.x, slot.y, slot.w, slot.h, 3, selected ? COL_GOLD : COL_GOLD_DARK);
-    fill_round(slot.x + 1, slot.y + 1, slot.w - 2, slot.h - 2, 2,
-               selected ? COL(46,40,16) : COL(20,24,20));
-    if (i == tap_flash_slot && SDL_GetTicks() < tap_flash_until)
-      fill_round(slot.x + 1, slot.y + 1, slot.w - 2, slot.h - 2, 2, COL(90,82,56));
-    int packed=SS_GetInventorySlot(i+1);if(packed<0)continue;
-    int kind=packed>>8,lv=packed&255;
-    if(lv>kSS_ItemMaxLevel[kind])lv=kSS_ItemMaxLevel[kind];
-    // The original icon interior is 14x14: use exactly 1x or 2x.
-    int size = slot.w >= 34 ? 28 : 14;
-    draw_icon_inner(kSS_ItemCell[kind][lv], roundf(slot.x + (slot.w-size)/2),
-                     roundf(slot.y + (slot.h-size)/2), size);
+    float x = x0 + (i % cols) * grid_cell, y = 24 + (i / cols) * 38.0f + (32 - d) / 2;
+    int cell = item_cell(i + 1);
+    draw_round_slot(x, y, d, i + 1 == equipped ? SLOT_SELECTED : cell >= 0 ? SLOT_CELL : SLOT_EMPTY);
+    if (i == tap_flash_slot && flash) disc(x + d / 2, y + d / 2, d - 4, COL(96, 74, 38));
+    draw_item_icon(cell, x + d * 5 / 32, y + d * 5 / 32, d * 21 / 32);
   }
 }
 
@@ -927,46 +1216,166 @@ static void draw_native_sprite(int cell, float x, float y, bool owned) {
 }
 
 static void draw_gear(RectFS r) {
-  menu_box(r, COL_BOX_BORDER2);
-  draw_text(UI_Text(kUi_Gear), r.x + (r.w-text_width(UI_Text(kUi_Gear),3*u))/2,
-            r.y + 28*u, 3*u);
-  int sword = sram8(0x59), shield = sram8(0x5a);
-  int cells[7] = {
-    sword > 0 && sword != 255 ? SS_ICON_SWORD_1 + (sword > 4 ? 3 : sword-1) : -1,
-    shield > 0 && shield != 255 ? SS_ICON_SHIELD_1 + (shield > 3 ? 2 : shield-1) : -1,
-    SS_ICON_ARMOR_0 + (sram8(0x5b) > 2 ? 2 : sram8(0x5b)),
-    sram8(0x54) > 0 ? SS_ICON_GLOVES_1 + (sram8(0x54) > 2 ? 1 : sram8(0x54)-1) : -1,
-    sram8(0x55) > 0 ? SS_ICON_BOOTS_1 : -1,
-    sram8(0x56) > 0 ? SS_ICON_FLIPPERS_1 : -1,
-    sram8(0x57) > 0 ? SS_ICON_MOONPEARL_1 : -1,
-  };
-  int cell = (int)floorf((r.w - 56*u - 6*6) / 7), gap = 6;
-  float x0 = roundf(r.x + (r.w - 7*cell - 6*gap)/2), y0 = r.y + 82*u;
-  for (int i=0;i<7;i++) {
-    float x=x0+i*(cell+gap); slot_bg(x,y0,cell);
-    int icon_scale=cell>=34?2:1, icon_size=16*icon_scale;
-    if (cells[i]>=0) draw_icon(cells[i],roundf(x+(cell-icon_size)/2),roundf(y0+(cell-icon_size)/2),icon_scale);
+  (void)r;
+  draw_ribbon(UI_Text(kUi_Gear), W / 2.0f, 4);
+
+  int sword = sram8(0x59), shield = sram8(0x5A);
+  int gear_cells[7];
+  gear_cells[0] = (sword > 0 && sword != 0xFF) ? SS_ICON_SWORD_1 + (sword > 4 ? 3 : sword - 1) : -1;
+  gear_cells[1] = (shield > 0 && shield != 0xFF) ? SS_ICON_SHIELD_1 + (shield > 3 ? 2 : shield - 1) : -1;
+  gear_cells[2] = SS_ICON_ARMOR_0 + (sram8(0x5B) > 2 ? 2 : sram8(0x5B));
+  gear_cells[3] = sram8(0x54) > 0 ? SS_ICON_GLOVES_1 + (sram8(0x54) > 2 ? 1 : sram8(0x54) - 1) : -1;
+  gear_cells[4] = sram8(0x55) > 0 ? SS_ICON_BOOTS_1 : -1;
+  gear_cells[5] = sram8(0x56) > 0 ? SS_ICON_FLIPPERS_1 : -1;
+  gear_cells[6] = sram8(0x57) > 0 ? SS_ICON_MOONPEARL_1 : -1;
+
+  // EQUIPMENT: the gear icons in dark wells on a parchment strip
+  ui_text(UI_Text(kUi_Equipment), 16, 25, FONT_SMALL, COL_RIM_GOLD, 1);
+  draw_strip((RectFS){14, 33, 220, 27});
+  for (int i = 0; i < 7; i++) {
+    float x = 23 + i * 30.0f, y = 35;
+    fill_round(x, y, 22, 22, 4, COL_RIM_BROWN);
+    fill_round(x + 1, y + 1, 20, 20, 3, COL(30, 19, 11));
+    draw_gear_icon(gear_cells[i], x + 3, y + 3);
   }
-  float label_y=r.y+164*u, bottle_y=r.y+188*u;
-  draw_tiny_text(UI_Text(kUi_Bottles),x0,label_y,1,COL(250,250,250));
-  for (int i=0;i<4;i++) {
-    float x=x0+i*31; slot_bg(x,bottle_y,26);
-    int lv=sram8(0x5c+i); if(lv>7)lv=7;
-    if(lv>0)draw_icon(SS_ICON_BOTTLE_1+lv-1,x+5,bottle_y+5,1);
+
+  // BOTTLES
+  ui_text(UI_Text(kUi_Bottles), 16, 67, FONT_SMALL, COL_RIM_GOLD, 1);
+  draw_strip((RectFS){14, 75, 118, 33});
+  for (int i = 0; i < 4; i++) {
+    float x = 19 + i * 28.0f, y = 79;
+    fill_round(x, y, 24, 24, 4, COL_RIM_BROWN);
+    fill_round(x + 1, y + 1, 22, 22, 3, COL(30, 19, 11));
+    int lv = sram8(0x5C + i);
+    if (lv > 7) lv = 7;
+    if (lv > 0) draw_gear_icon(SS_ICON_BOTTLE_1 + (lv - 1), x + 4, y + 4);
   }
-  float pend_x=r.x+r.w-208*u;
-  draw_tiny_text(UI_Text(kUi_Pendants),pend_x,label_y,1,COL(250,250,250));
-  static const int bits[]={4,2,1};
-  for(int i=0;i<3;i++) draw_native_sprite(i,pend_x+i*30+3,bottle_y+5,(sram8(0x74)&bits[i])!=0);
-  float crystal_y=r.y+276*u;
-  draw_tiny_text(UI_Text(kUi_Crystals),x0,crystal_y+5,1,COL(250,250,250));
-  int crystals=sram8(0x7a)&127, count=0;
-  while(crystals){count+=crystals&1;crystals>>=1;}
-  for(int i=0;i<7;i++)draw_native_sprite(3,x0+80+i*24,crystal_y,i<count);
-  float piece_y=r.y+332*u;
-  draw_glyph(SS_GLYPH_HEART_FULL,x0,piece_y,2);
-  int pieces=sram8(0x6b)&3;
-  for(int i=0;i<4;i++)draw_native_sprite(4,x0+36+i*28,piece_y,i<pieces);
+
+  // PENDANTS
+  ui_text(UI_Text(kUi_Pendants), 146, 67, FONT_SMALL, COL_RIM_GOLD, 1);
+  draw_strip((RectFS){144, 75, 90, 33});
+  int pend = sram8(0x74);
+  static const int pbit[3] = {4, 2, 1};
+  static const uint32_t pcol[3] = {COL(64, 200, 88), COL(70, 110, 240), COL(230, 60, 60)};
+  for (int i = 0; i < 3; i++) {
+    float cxp = 163 + i * 26.0f, cyp = 91;
+    bool own = (pend & pbit[i]) != 0;
+    disc(cxp, cyp, 20, COL_RIM_BROWN);
+    disc(cxp, cyp, 16, own ? pcol[i] : COL(52, 40, 28));
+    if (own) disc(cxp - 3, cyp - 3, 4, mix_col(pcol[i], COL(255, 255, 255), 0.6f));
+  }
+
+  // HEART PIECES: collected pieces are full hearts, plus "n / 4"
+  ui_text(UI_Text(kUi_HeartPieces), 16, 115, FONT_SMALL, COL_RIM_GOLD, 1);
+  draw_strip((RectFS){14, 123, 118, 24});
+  int pieces = sram8(0x6B) & 3;
+  char count[8];
+  snprintf(count, sizeof(count), "%d / 4", pieces);
+  float hx = floorf(14 + (118 - (60 + 6 + ui_text_width(count, FONT_SMALL, 0))) / 2);
+  for (int i = 0; i < 4; i++)
+    draw_ui_icon(i < pieces ? SS_UI_HEART : SS_UI_HEART_OFF, hx + i * 16, 129, false);
+  ui_text(count, hx + 66, 132, FONT_SMALL, COL(90, 58, 24), 0);
+
+  // CRYSTALS
+  ui_text(UI_Text(kUi_Crystals), 146, 115, FONT_SMALL, COL_RIM_GOLD, 1);
+  draw_strip((RectFS){144, 123, 90, 24});
+  int owned7 = sram8(0x7A) & 0x7F, n_owned = 0;
+  while (owned7) { n_owned += owned7 & 1; owned7 >>= 1; }
+  for (int i = 0; i < 7; i++) {
+    float x = 151 + i * 11.0f, y = 128;
+    fill_round(x, y, 9, 13, 4, COL_RIM_BROWN);
+    if (i < n_owned)
+      fill_round_grad(x + 1, y + 1, 7, 11, 3, COL(190, 220, 255), COL(110, 160, 255),
+                      COL(70, 110, 220), 0, 0);
+    else
+      fill_round(x + 1, y + 1, 7, 11, 3, COL(52, 40, 28));
+  }
+}
+
+static void draw_quick_slots(void) {
+  draw_round_slot(260, 26, 40, SLOT_GOLD);
+  draw_item_icon(item_cell(SS_GetEquippedSlotX()), 266, 32, 28);
+  draw_key_badge(261, 27, "X");
+  y_ring_r = (RectFS){255, 75, 50, 50};
+  draw_round_slot(260, 80, 40, SLOT_GOLD);
+  draw_item_icon(item_cell(SS_GetEquippedSlot()), 266, 86, 28);
+  draw_key_badge(261, 81, "Y");
+  draw_round_slot(265, 134, 30, SLOT_GOLD);
+  int sword = sram8(0x59);
+  if (sword > 0 && sword != 0xFF) draw_ui_icon(SS_UI_SWORD, 268, 137, true);
+  draw_key_badge(266, 135, "B");
+}
+
+static const RectFS kStatusBar = {8, 182, 304, 24};
+static void draw_status_bar(bool dungeon_mode) {
+  RectFS b = kStatusBar;
+  draw_plaque(b);
+  bool show_keys = dungeon_mode && sram8(0x6F) != 0xFF;
+  static const int kBombCap[8]  = {10, 15, 20, 25, 30, 35, 40, 50};
+  static const int kArrowCap[8] = {30, 35, 40, 45, 50, 55, 60, 70};
+  bool bombs_max = sram8(0x43) >= kBombCap[sram8(0x70) & 7];
+  bool arrows_max = sram8(0x77) >= kArrowCap[sram8(0x71) & 7];
+  int rupees = sram16(0x62); if (rupees > 9999) rupees = 9999;
+  char counts[4][8];
+  snprintf(counts[0], sizeof(counts[0]), "%03d", rupees);
+  snprintf(counts[1], sizeof(counts[1]), "%02d", sram8(0x43) % 100);
+  snprintf(counts[2], sizeof(counts[2]), "%02d", sram8(0x77) % 100);
+  snprintf(counts[3], sizeof(counts[3]), "%d", sram8(0x6F) % 10);
+  static const int icons[4] = {SS_UI_RUPEE, SS_UI_BOMB, SS_UI_ARROW, SS_UI_KEY};
+  const uint32_t white = COL(255, 255, 255), full = COL(255, 220, 90);
+  const uint32_t colors[4] = {white, bombs_max ? full : white, arrows_max ? full : white, white};
+  int ncount = show_keys ? 4 : 3;
+
+  // Hearts (110) | flask + gauge | counters, 6 px apart; with the key counter
+  // the gauge narrows and the gaps close up so everything still fits.
+  float gauge_w = show_keys ? 34 : 50;
+  float widths[4], used = 110 + 15 + gauge_w;
+  for (int i = 0; i < ncount; i++) {
+    widths[i] = 15 + ui_text_width(counts[i], FONT_LARGE, -1);
+    used += widths[i];
+  }
+  float x = b.x + 7;
+  float gap = floorf((b.w - 14 - used) / ncount);
+  if (gap > 6) gap = 6;
+  if (gap < 2) gap = 2;
+
+  // hearts: 10 per row on an 11 px pitch, up to two rows
+  int cap = sram8(0x6C) >> 3; if (cap > 20) cap = 20;
+  int cur = sram8(0x6D);
+  int hx = (int)x, hy = (int)b.y + (cap > 10 ? 1 : 6);
+#if defined(__3DS__) || defined(ZELDA3_TEST_BOTTOM_HEARTS)
+  capture_bottom_hearts(cap, 11, 10, 11, hx, hy);
+#endif
+  for (int i = 0; i < cap; i++) {
+    int g = i < (cur >> 3) ? 2 : (i == (cur >> 3) && (cur & 7) >= 4 ? 1 : 0);
+    draw_heart(g, hx + i % 10 * 11, hy + i / 10 * 11);
+  }
+  x += 110 + gap;
+
+  // magic flask and gauge; "1/2" or "1/4" marks the magic upgrades
+  draw_ui_icon(SS_UI_FLASK, x, b.y + 6, false);
+  float gx = x + 15, gy = b.y + 8;
+  fill_round(gx - 2, gy - 2, gauge_w + 4, 13, 4, COL_RIM_DARK);
+  fill_round(gx - 1, gy - 1, gauge_w + 2, 11, 4, COL_RIM_BROWN);
+  fill_round(gx, gy, gauge_w, 9, 3, COL(14, 10, 6));
+  int magic = sram8(0x6E); if (magic > 128) magic = 128;
+  float fill = floorf((gauge_w - 2) * magic / 128.0f + 0.5f);
+  if (fill > 0)
+    fill_round_grad(gx + 1, gy + 1, fill, 7, 2, COL(185, 255, 192), COL(58, 208, 90),
+                    COL(21, 122, 44), 0, 0);
+  if (sram8(0x7B) >= 1) {
+    const char *upgrade = sram8(0x7B) >= 2 ? "1/4" : "1/2";
+    ui_text(upgrade, gx + gauge_w - 2 - ui_text_width(upgrade, FONT_SMALL, 0), gy + 1,
+            FONT_SMALL, white, 0);
+  }
+  x += 15 + gauge_w + gap;
+
+  // rupees, bombs, arrows and (in dungeons) small keys
+  for (int i = 0; i < ncount; i++) {
+    draw_ui_icon(icons[i], x, b.y + 6, false);
+    ui_text(counts[i], x + 15, b.y + 8, FONT_LARGE, colors[i], -1);
+    x += widths[i] + gap;
+  }
 }
 
 // One integer raster pass avoids seams between fractional circle strokes.
@@ -1134,16 +1543,14 @@ static void menu_button_span(void *context,int x,int y,int w,int h,uint32_t colo
   (void)context;set_color(color);SDL_Rect rect={x,y,w,h};SDL_RenderFillRect(ss_r,&rect);
 }
 static void draw_settings_row(RectFS *row, bool armed) {
-  NativeMenuButton(menu_button_span,NULL,row->x,row->y,row->w,row->h,u,armed);
+  draw_tablet(*row, armed, 5);
 }
 
 // Shared header and row geometry keep every native submenu on the same grid.
 // 2x uses the hand-rastered 13px font; 1x is reserved for secondary information.
 static void draw_button_label(RectFS r, const char *label, float scale) {
-  int sc = (int)ui_text_scale(scale);
-  if (text_width(label, sc) > r.w - 8) sc = 1;
-  draw_text(label, r.x + (r.w - text_width(label, sc)) / 2,
-            UiFontCenteredY(label, sc, (int)lroundf(r.y), (int)lroundf(r.h)), sc);
+  (void)scale;
+  draw_tablet_label(r, label, false);
 }
 
 static void draw_back_arrow(RectFS r);
@@ -1156,9 +1563,7 @@ static RectFS settings_option_row(RectFS panel,int index,int count) {
 }
 
 static void draw_panel_title(RectFS r,const char *title,int left,int right) {
-  RectFS box={r.x+left,r.y+8,r.w-left-right,26};
-  NativeMenuPanel(menu_button_span,NULL,box.x,box.y,box.w,box.h);
-  draw_button_label(box,title,2);
+  draw_ribbon(title, r.x + left + (r.w - left - right) / 2, r.y + 8);
 }
 static void draw_panel_header(RectFS r,const char *title,RectFS *back) {
   draw_panel_title(r,title,back?72:8,8);
@@ -1167,25 +1572,21 @@ static void draw_panel_header(RectFS r,const char *title,RectFS *back) {
     draw_back_arrow(*back);
   }
 }
+static void draw_option_selected(RectFS *row, const char *label, const char *value,bool selected);
 static void draw_compact_option(RectFS *row,const char *label,const char *value,bool selected) {
-  draw_settings_row(row,selected);
-  draw_text(label,row->x+8,UiFontCenteredY(label,3,lroundf(row->y),lroundf(row->h)),3);
-  draw_text(value,row->x+row->w-8-text_width(value,3),UiFontCenteredY(value,3,lroundf(row->y),lroundf(row->h)),3);
+  draw_option_selected(row, label, value, selected);
 }
 
 static void draw_option_selected(RectFS *row, const char *label, const char *value,bool selected) {
-  draw_settings_row(row,selected);
-  int sc = (int)ui_text_scale(4 * u), value_sc = sc;
-  float pad = 16 * u;
-  // A transient diagnostic result can be longer than its ordinary value.
-  // Use the small, authored font for that value rather than squeezing pixels.
-  if (text_width(label, sc) + text_width(value, value_sc) + 12 * u > row->w - 2 * pad)
-    value_sc = 1;
-  if (text_width(label, sc) + text_width(value, value_sc) + 12 * u > row->w - 2 * pad)
-    sc = 1;
-  draw_text(label, row->x + pad, UiFontCenteredY(label, sc, (int)lroundf(row->y), (int)lroundf(row->h)), sc);
-  draw_text(value, row->x + row->w - pad - text_width(value, value_sc),
-            UiFontCenteredY(value, value_sc, (int)lroundf(row->y), (int)lroundf(row->h)), value_sc);
+  draw_settings_row(row, selected);
+  uint32_t ink = selected ? COL(42, 26, 8) : COL_INK;
+  uint32_t lit = selected ? COL(255, 236, 170) : COL_INK_LIT;
+  float ty = floorf(row->y + row->h / 2 - 4);
+  if (ui_font_covers(label, FONT_LARGE)) ui_text(label, row->x + 10, ty + 1, FONT_LARGE, lit, 1);
+  ui_text(label, row->x + 10, ty, FONT_LARGE, ink, 1);
+  if (value && value[0])
+    ui_text(value, row->x + row->w - 10 - ui_text_width(value, FONT_SMALL, 1), ty + 1,
+            FONT_SMALL, selected ? ink : COL(46, 51, 64), 1);
 }
 
 static void draw_option(RectFS *row,const char *label,const char *value) {
@@ -1486,12 +1887,12 @@ static void draw_load_confirmation(RectFS r) {
 static void draw_home_icon(RectFS r) {
   static const uint16_t rows[16]={0,0x180,0x3c0,0x7e0,0xe70,0x1c38,0x381c,0x700e,0x2004,0x2004,0x23c4,0x2244,0x2244,0x2244,0x3ffc,0};
   int x=lroundf(r.x+(r.w-16)/2),y=lroundf(r.y+(r.h-16)/2);
-  for(int yy=0;yy<16;yy++)for(int xx=0;xx<16;xx++)if(rows[yy]&(1u<<(15-xx)))fill_rect(x+xx,y+yy,1,1,COL(255,255,255));
+  for(int yy=0;yy<16;yy++)for(int xx=0;xx<16;xx++)if(rows[yy]&(1u<<(15-xx)))fill_rect(x+xx,y+yy,1,1,COL_INK);
 }
 static void draw_back_arrow(RectFS r) {
   int x=lroundf(r.x+(r.w-14)/2),y=lroundf(r.y+(r.h-9)/2);
-  for(int yy=0;yy<9;yy++)fill_rect(x+abs(yy-4),y+yy,2,1,COL(255,255,255));
-  fill_rect(x+1,y+4,13,1,COL(255,255,255));
+  for(int yy=0;yy<9;yy++)fill_rect(x+abs(yy-4),y+yy,2,1,COL_INK);
+  fill_rect(x+1,y+4,13,1,COL_INK);
 }
 
 static void draw_language_confirmation(RectFS r) {
@@ -2005,9 +2406,8 @@ static void draw_settings(RectFS r) {
   for (int i = 0; i < 5; i++) {
     RectFS *row = &settings_row_r[i];
     *row=settings_option_row(r,i,5);
-    draw_settings_row(row, false);
-    float ty = UiFontCenteredY(labels[i], 2, (int)lroundf(row->y), (int)lroundf(row->h));
-    draw_text(labels[i], row->x + 16 * u, ty, 4 * u);
+    draw_option_selected(row, labels[i], "", false);
+    float ty = floorf(row->y + row->h / 2 - 4);
     if (!values[i]) {
       continue;
     }
@@ -2015,7 +2415,7 @@ static void draw_settings(RectFS r) {
       int ax=(int)lroundf(row->x+row->w-18), ay=(int)lroundf(row->y+row->h/2)-4;
       for(int yy=0;yy<8;yy++) {
         int dx=yy<4?yy:7-yy;
-        fill_rect(ax+dx,ay+yy,2,1,COL_GOLD);
+        fill_rect(ax+dx,ay+yy,2,1,COL_INK);
       }
     } else {
       draw_text(values[i], row->x + row->w - 16 * u - text_width(values[i], 4 * u), ty, 4 * u);
@@ -2025,6 +2425,7 @@ static void draw_settings(RectFS r) {
 
 static void draw_cinema_settings_overlay(void) {
   RectFS r = {10 * u, 10 * u, W - 20 * u, H - 20 * u};
+  draw_ground((SDL_Rect){0, 0, W, H});
   draw_settings(r);
   if (!screen_mode && !gameplay_mode && !remap_mode && !developer_mode && !update_mode && !qol_mode &&
       !startup_confirm_mode && !language_confirm_mode && !randomizer_confirm_mode && !ordinary_confirm_mode && !load_confirm_mode) {
@@ -2036,41 +2437,416 @@ static void draw_cinema_settings_overlay(void) {
   }
 }
 
+
+
+// GUIDE tab: a walkthrough read from guide.txt on the card (made from a GameFAQs
+// text by tools/secondscreen/make_guide.py; guides stay on the player's card).
+// Lines arrive wrapped to GUIDE_COLS. A line starting with 1 or 2 is a chapter or
+// section heading listed in the contents, 3 a heading that is only shown.
+// Contents: chapter buttons, then a chapter's places as a two-column grid.
+// Reading: drag the text to scroll, tap its upper or lower half to turn a page,
+// drag the scrollbar thumb. A press acts on release so a drag never selects.
+#ifdef __3DS__
+#define GUIDE_PATH "sdmc:/3ds/Zelda 3DS/guide.txt"
+#else
+#define GUIDE_PATH "guide.txt"
+#endif
+enum { GUIDE_COLS = 44, GUIDE_ROWS = 16, GUIDE_LINE_H = 9, GUIDE_MAX_CH = 64, GUIDE_MAX_SEC = 256,
+       GUIDE_BTN_H = 18, GUIDE_BTN_PITCH = 21, GUIDE_COL_GAP = 6 };
+enum { GUIDE_READ, GUIDE_CHAPTERS, GUIDE_PLACES };
+enum { GUIDE_DRAG_NONE, GUIDE_DRAG_CONTENT, GUIDE_DRAG_THUMB };
+static const RectFS kGuidePanel = {6, 4, 308, 174};
+static const RectFS kGuideText = {22, 30, GUIDE_COLS * 6, GUIDE_ROWS * GUIDE_LINE_H};
+static const RectFS kGuideBar = {292, 30, 12, GUIDE_ROWS * GUIDE_LINE_H};
+static struct {
+  bool tried, ready;         // ready is published once by the loading thread
+  char *text;
+  int *line, lines;          // line i is text + line[i], NUL-terminated
+  int chLine[GUIDE_MAX_CH], chFirstSec[GUIDE_MAX_CH], chSecCount[GUIDE_MAX_CH], chCount;
+  int secLine[GUIDE_MAX_SEC], secCount;
+  char title[48], author[40];
+  int view, chapter;         // view, and the chapter shown in the places grid
+  int readPx, listPx;        // scroll positions in pixels
+  bool dirty;
+  int drag, dragPx0;         // touch in progress on the content or the thumb
+  float pressX, pressY;
+  bool moved;
+} guide;
+static RectFS guide_back_r, guide_up_r, guide_down_r;
+
+static int guide_ini_int(const char *key, int fallback) {
+  FILE *f = fopen("zelda3.ini", "rb");
+  if (!f) return fallback;
+  char ln[160]; size_t klen = strlen(key); int v = fallback;
+  while (fgets(ln, sizeof(ln), f)) {
+    const char *t = ln;
+    while (*t == ' ' || *t == '\t') t++;
+    if (SDL_strncasecmp(t, key, klen)) continue;
+    t += klen;
+    while (*t == ' ' || *t == '\t') t++;
+    if (*t == '=') v = atoi(t + 1);
+  }
+  fclose(f);
+  return v;
+}
+
+static const char *guide_line(int i) { return guide.text + guide.line[i]; }
+
+static void guide_load(void) {
+  guide.tried = true;
+  FILE *f = fopen(GUIDE_PATH, "rb");
+  if (!f) return;
+  fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
+  char *t = n > 8 && n < (4 << 20) ? malloc(n + 1) : NULL;
+  if (!t || fread(t, 1, n, f) != (size_t)n) { free(t); fclose(f); return; }
+  fclose(f);
+  t[n] = 0;
+  if (strncmp(t, "ZGUIDE 1", 8)) { free(t); return; }
+  int count = 1;
+  for (long i = 0; i < n; i++) count += t[i] == '\n';
+  int *ln = malloc(sizeof(int) * count);
+  if (!ln) { free(t); return; }
+  int lines = 0; bool header = true;
+  for (char *p = t; p && *p;) {
+    char *nl = strchr(p, '\n');
+    if (nl) *nl = 0;
+    size_t len = strlen(p);
+    if (len && p[len - 1] == '\r') p[--len] = 0;
+    if (header && (p == t || p[0] == '@')) {
+      if (!strncmp(p, "@T ", 3)) SDL_strlcpy(guide.title, p + 3, sizeof(guide.title));
+      if (!strncmp(p, "@A ", 3)) SDL_strlcpy(guide.author, p + 3, sizeof(guide.author));
+    } else {
+      header = false;
+      if (p[0] == 1 && guide.chCount < GUIDE_MAX_CH) {
+        guide.chLine[guide.chCount] = lines;
+        guide.chFirstSec[guide.chCount] = guide.secCount;
+        guide.chSecCount[guide.chCount++] = 0;
+      } else if (p[0] == 2 && guide.secCount < GUIDE_MAX_SEC && guide.chCount) {
+        guide.secLine[guide.secCount++] = lines;
+        guide.chSecCount[guide.chCount - 1]++;
+      }
+      ln[lines++] = (int)(p - t);
+    }
+    p = nl ? nl + 1 : NULL;
+  }
+  guide.text = t; guide.line = ln; guide.lines = lines;
+  int maxLine = lines > GUIDE_ROWS ? lines - GUIDE_ROWS : 0, top = guide_ini_int("GuideLine", 0);
+  guide.readPx = (top < 0 ? 0 : top > maxLine ? maxLine : top) * GUIDE_LINE_H;
+  guide.view = guide_ini_int("GuideView", GUIDE_CHAPTERS);
+  if (guide.view < GUIDE_READ || guide.view > GUIDE_PLACES) guide.view = GUIDE_CHAPTERS;
+  guide.chapter = guide_ini_int("GuideChapter", 0);
+  if (guide.chapter < 0 || guide.chapter >= guide.chCount) guide.chapter = 0;
+  if (guide.view == GUIDE_PLACES && !guide.chSecCount[guide.chapter]) guide.view = GUIDE_CHAPTERS;
+  __atomic_store_n(&guide.ready, lines > 0, __ATOMIC_RELEASE);
+}
+
+static void guide_save(void) {
+  guide.drag = GUIDE_DRAG_NONE;
+  if (!guide.dirty) return;
+  guide.dirty = false;
+  char v[16];
+  snprintf(v, sizeof(v), "%d", guide.readPx / GUIDE_LINE_H);
+  update_ini("[General]", "GuideLine", v);
+  snprintf(v, sizeof(v), "%d", guide.view);
+  update_ini("[General]", "GuideView", v);
+  snprintf(v, sizeof(v), "%d", guide.chapter);
+  update_ini("[General]", "GuideChapter", v);
+}
+
+// Chapter and place the reader is in: the last headings at or above the top line.
+static int guide_current_chapter(void) {
+  int top = guide.readPx / GUIDE_LINE_H + 1, c = 0;
+  for (int k = 0; k < guide.chCount && guide.chLine[k] <= top; k++) c = k;
+  return c;
+}
+static int guide_current_place(int chapter) {
+  int top = guide.readPx / GUIDE_LINE_H + 1, s = -1;
+  for (int k = 0; k < guide.chSecCount[chapter]; k++)
+    if (guide.secLine[guide.chFirstSec[chapter] + k] <= top) s = k;
+  return s;
+}
+// Places grid cells: cell 0 opens the chapter itself, cell k the (k-1)th place.
+static int guide_list_rows(void) {
+  if (guide.view == GUIDE_CHAPTERS) return guide.chCount;
+  return (guide.chSecCount[guide.chapter] + 2) / 2;
+}
+static int guide_max_px(void) {
+  if (guide.view == GUIDE_READ) {
+    int span = guide.lines - GUIDE_ROWS;
+    return span > 0 ? span * GUIDE_LINE_H : 0;
+  }
+  int span = guide_list_rows() * GUIDE_BTN_PITCH - (int)kGuideText.h;
+  return span > 0 ? span : 0;
+}
+static int *guide_pos(void) { return guide.view == GUIDE_READ ? &guide.readPx : &guide.listPx; }
+static void guide_set_pos(int px) {
+  int m = guide_max_px();
+  *guide_pos() = px < 0 ? 0 : px > m ? m : px;
+  guide.dirty = true;
+}
+static void guide_show_row(int row) {   // scroll a list so a row sits near the middle
+  guide.listPx = 0;
+  guide_set_pos(row * GUIDE_BTN_PITCH - (int)kGuideText.h / 2 + GUIDE_BTN_H);
+}
+
+static void guide_text(const char *s, float x, float y, uint32_t color, int maxCols) {
+  if (!tex_guide_font) return;
+  SDL_SetTextureColorMod(tex_guide_font, (color >> 16) & 0xff, (color >> 8) & 0xff, color & 0xff);
+  for (int i = 0; s[i] && i < maxCols; i++) {
+    unsigned char c = (unsigned char)s[i];
+    if (c <= 32 || c > 126) continue;
+    SDL_Rect src = {(c - 32) % 16 * 6, (c - 32) / 16 * 9, 6, 9};
+    SDL_FRect dst = {x + i * 6, y, 6, 9};
+    SDL_RenderCopyF(ss_r, tex_guide_font, &src, &dst);
+  }
+}
+
+// Small stone button with a pixel triangle.
+static void guide_arrow_button(RectFS r, bool up) {
+  draw_tablet(r, false, 3);
+  float cx = floorf(r.x + r.w / 2), cy = floorf(r.y + r.h / 2);
+  for (int i = 0; i < 5; i++) {
+    float row = up ? cy - 2 + i : cy + 2 - i;
+    fill_rect(cx - i, row, 1 + 2 * i, 1, COL_INK);
+  }
+}
+
+// Contents button on the parchment: darker paper, brown rim, gold when current.
+static void guide_list_button(RectFS r, const char *label, bool current, bool more) {
+  fill_round(r.x, r.y + 1, r.w, r.h, 3, COL(150, 116, 60));
+  fill_round(r.x, r.y, r.w, r.h, 3, current ? COL(176, 128, 40) : COL(160, 125, 60));
+  fill_round_grad(r.x + 1, r.y + 1, r.w - 2, r.h - 2, 2,
+                  current ? COL(250, 222, 140) : COL(236, 220, 176),
+                  current ? COL(236, 196, 96) : COL(222, 202, 150),
+                  current ? COL(220, 176, 72) : COL(208, 186, 132), 0, 0);
+  int cols = (int)((r.w - 12 - (more ? 8 : 0)) / 6);
+  guide_text(label, r.x + 6, r.y + floorf((r.h - 9) / 2) + 1, current ? COL(70, 36, 6) : COL(60, 40, 16), cols);
+  if (more) {   // a small chevron: this chapter has places
+    float cx = r.x + r.w - 9, cy = floorf(r.y + r.h / 2);
+    for (int i = 0; i < 4; i++) fill_rect(cx + i, cy - 3 + i, 1, 7 - 2 * i, COL(110, 70, 20));
+  }
+}
+
+static RectFS guide_cell(int index) {   // list cell rectangle at scroll 0
+  if (guide.view == GUIDE_CHAPTERS)
+    return (RectFS){kGuideText.x, kGuideText.y + index * GUIDE_BTN_PITCH, kGuideText.w, GUIDE_BTN_H};
+  float w = (kGuideText.w - GUIDE_COL_GAP) / 2;
+  return (RectFS){kGuideText.x + (index % 2) * (w + GUIDE_COL_GAP),
+                  kGuideText.y + (index / 2) * GUIDE_BTN_PITCH, w, GUIDE_BTN_H};
+}
+
+static void draw_guide(void) {
+  if (!__atomic_load_n(&guide.ready, __ATOMIC_ACQUIRE) && !guide.tried) guide_load();
+  draw_parchment(kGuidePanel);
+  guide_back_r = guide_up_r = guide_down_r = (RectFS){0};
+  if (!__atomic_load_n(&guide.ready, __ATOMIC_ACQUIRE)) {
+    draw_ribbon(UI_Text(kUi_Guide), kGuidePanel.x + kGuidePanel.w / 2, 8);
+    static const char *const msg[] = {
+      "No guide on the card yet.", "", "Copy guide.txt to", "sdmc:/3ds/Zelda 3DS/",
+      "", "Make it from a GameFAQs walkthrough", "with tools/secondscreen/make_guide.py",
+    };
+    for (int i = 0; i < 7; i++) guide_text(msg[i], kGuideText.x, kGuideText.y + 8 + i * 12, COL_PARCH_INK, GUIDE_COLS);
+    return;
+  }
+  guide_up_r = (RectFS){256, 7, 24, 20};
+  guide_down_r = (RectFS){284, 7, 24, 20};
+  SDL_Rect clip = {(int)kGuideText.x - 2, (int)kGuideText.y, (int)kGuideText.w + 4, (int)kGuideText.h};
+  int pos = *guide_pos();
+  if (guide.view == GUIDE_READ) {
+    guide_back_r = (RectFS){22, 7, 70, 20};
+    draw_tablet(guide_back_r, false, 3);
+    ui_text_center(UI_Text(kUi_Contents), guide_back_r.x + guide_back_r.w / 2, guide_back_r.y + 7,
+                   FONT_SMALL, COL_INK, COL_INK_LIT, 0);
+    int ch = guide_current_chapter(), pl = guide_current_place(ch);
+    const char *where = pl >= 0 ? guide_line(guide.secLine[guide.chFirstSec[ch] + pl]) : guide.chCount ? guide_line(guide.chLine[ch]) : "";
+    guide_text(where + (where[0] && where[0] <= 3), 98, 12, COL(122, 42, 16), 16);
+    char page[24];
+    int top = pos / GUIDE_LINE_H;
+    snprintf(page, sizeof(page), "%d/%d", top / (GUIDE_ROWS - 1) + 1, (guide.lines + GUIDE_ROWS - 2) / (GUIDE_ROWS - 1));
+    ui_text(page, 200, 14, FONT_SMALL, COL_PARCH_INK, 0);
+    SDL_RenderSetClipRect(ss_r, &clip);
+    int off = pos % GUIDE_LINE_H;
+    for (int r = 0; r <= GUIDE_ROWS && top + r < guide.lines; r++) {
+      const char *s = guide_line(top + r);
+      bool heading = s[0] >= 1 && s[0] <= 3;
+      float y = kGuideText.y + r * GUIDE_LINE_H - off;
+      guide_text(heading ? s + 1 : s, kGuideText.x, y, heading ? COL(122, 42, 16) : COL(44, 32, 14), GUIDE_COLS);
+      if (heading && s[0] == 1) fill_rect(kGuideText.x, y + 9, kGuideText.w - 4, 1, COL(160, 120, 60));
+    }
+    SDL_RenderSetClipRect(ss_r, NULL);
+  } else {
+    bool places = guide.view == GUIDE_PLACES;
+    guide_back_r = (RectFS){22, 7, 56, 20};
+    draw_tablet(guide_back_r, false, 3);
+    ui_text_center(UI_Text(places ? kUi_Back : kUi_Read), guide_back_r.x + guide_back_r.w / 2, guide_back_r.y + 7,
+                   FONT_SMALL, COL_INK, COL_INK_LIT, 0);
+    if (places) guide_text(guide_line(guide.chLine[guide.chapter]) + 1, 84, 12, COL(122, 42, 16), 28);
+    else draw_ribbon(UI_Text(kUi_Contents), 166, 6);
+    int ch = guide_current_chapter(), pl = guide_current_place(ch);
+    int cells = places ? guide.chSecCount[guide.chapter] + 1 : guide.chCount;
+    SDL_RenderSetClipRect(ss_r, &clip);
+    for (int i = 0; i < cells; i++) {
+      RectFS r = guide_cell(i);
+      r.y -= pos;
+      if (r.y + r.h < kGuideText.y || r.y > kGuideText.y + kGuideText.h) continue;
+      if (places) {
+        const char *label = i ? guide_line(guide.secLine[guide.chFirstSec[guide.chapter] + i - 1]) + 1 : "Start of chapter";
+        guide_list_button(r, label, guide.chapter == ch && i - 1 == pl, false);
+      } else {
+        guide_list_button(r, guide_line(guide.chLine[i]) + 1, i == ch, guide.chSecCount[i] > 0);
+      }
+    }
+    SDL_RenderSetClipRect(ss_r, NULL);
+  }
+  guide_arrow_button(guide_up_r, true);
+  guide_arrow_button(guide_down_r, false);
+  // scrollbar: a sunken track and a thumb big enough to drag
+  int span = guide_max_px();
+  fill_round(kGuideBar.x + 3, kGuideBar.y, kGuideBar.w - 6, kGuideBar.h, 3, COL(196, 170, 112));
+  fill_rect(kGuideBar.x + 4, kGuideBar.y + 2, 1, kGuideBar.h - 4, COL(170, 140, 84));
+  if (span) {
+    float view = guide.view == GUIDE_READ ? GUIDE_ROWS * GUIDE_LINE_H : kGuideText.h;
+    float th = fmaxf(24.0f, kGuideBar.h * view / (view + span));
+    float ty = kGuideBar.y + (kGuideBar.h - th) * pos / (float)span;
+    fill_round(kGuideBar.x, ty + 1, kGuideBar.w, th, 4, COL(90, 64, 24));
+    fill_round(kGuideBar.x, ty, kGuideBar.w, th, 4, guide.drag == GUIDE_DRAG_THUMB ? COL(196, 140, 52) : COL(150, 112, 46));
+    for (int i = -1; i <= 1; i++)   // grip lines
+      fill_rect(kGuideBar.x + 3, floorf(ty + th / 2) + i * 3, kGuideBar.w - 6, 1, COL(220, 190, 120));
+  }
+}
+
+static RectFS guide_bar_hit(void) {   // generous touch target around the scrollbar
+  return (RectFS){kGuideBar.x - 8, kGuideBar.y - 4, kGuideBar.w + 16, kGuideBar.h + 8};
+}
+
+static void guide_thumb_to(float y) {
+  float view = guide.view == GUIDE_READ ? GUIDE_ROWS * GUIDE_LINE_H : kGuideText.h;
+  int span = guide_max_px();
+  float th = fmaxf(24.0f, kGuideBar.h * view / (view + span));
+  float frac = (y - kGuideBar.y - th / 2) / (kGuideBar.h - th);
+  guide_set_pos((int)(frac * span + 0.5f));
+}
+
+static void guide_open_reading(int line) {
+  guide.view = GUIDE_READ;
+  guide.readPx = 0;
+  guide_set_pos(line * GUIDE_LINE_H);
+}
+
+// Release without a drag: the press was a tap.
+static void guide_tap_action(float x, float y) {
+  if (guide.view == GUIDE_READ) {
+    int page = (GUIDE_ROWS - 1) * GUIDE_LINE_H;
+    guide_set_pos(guide.readPx + (y < kGuideText.y + kGuideText.h / 2 ? -page : page));
+    return;
+  }
+  int cells = guide.view == GUIDE_PLACES ? guide.chSecCount[guide.chapter] + 1 : guide.chCount;
+  for (int i = 0; i < cells; i++) {
+    RectFS r = guide_cell(i);
+    r.y -= guide.listPx;
+    if (!in_rect(&r, x, y)) continue;
+    if (guide.view == GUIDE_CHAPTERS) {
+      if (guide.chSecCount[i]) {
+        guide.view = GUIDE_PLACES; guide.chapter = i;
+        int ch = guide_current_chapter();
+        guide_show_row(ch == i ? (guide_current_place(i) + 1) / 2 : 0);
+      } else {
+        guide_open_reading(guide.chLine[i]);
+      }
+    } else {
+      guide_open_reading(i ? guide.secLine[guide.chFirstSec[guide.chapter] + i - 1] : guide.chLine[guide.chapter]);
+    }
+    return;
+  }
+}
+
+static void guide_tap(float x, float y) {
+  if (!__atomic_load_n(&guide.ready, __ATOMIC_ACQUIRE)) return;
+  int pageList = (int)kGuideText.h - GUIDE_BTN_PITCH;
+  int page = guide.view == GUIDE_READ ? (GUIDE_ROWS - 1) * GUIDE_LINE_H : pageList;
+  RectFS bar = guide_bar_hit();
+  guide.drag = GUIDE_DRAG_NONE;
+  if (in_rect(&guide_up_r, x, y)) { guide_set_pos(*guide_pos() - page); return; }
+  if (in_rect(&guide_down_r, x, y)) { guide_set_pos(*guide_pos() + page); return; }
+  if (in_rect(&guide_back_r, x, y)) {
+    if (guide.view == GUIDE_READ) {          // CONTENTS: back to where the reader is
+      int ch = guide_current_chapter();
+      if (guide.chSecCount[ch]) { guide.view = GUIDE_PLACES; guide.chapter = ch; guide_show_row((guide_current_place(ch) + 1) / 2); }
+      else { guide.view = GUIDE_CHAPTERS; guide_show_row(ch); }
+    } else if (guide.view == GUIDE_PLACES) { // BACK: the chapter list
+      guide.view = GUIDE_CHAPTERS; guide_show_row(guide.chapter);
+    } else {                                 // READ: resume reading
+      guide.view = GUIDE_READ;
+    }
+    guide.dirty = true;
+    return;
+  }
+  if (in_rect(&bar, x, y) && guide_max_px()) {
+    guide.drag = GUIDE_DRAG_THUMB;
+    guide_thumb_to(y);
+    return;
+  }
+  if (in_rect(&kGuideText, x, y)) {
+    guide.drag = GUIDE_DRAG_CONTENT;
+    guide.pressX = x; guide.pressY = y; guide.dragPx0 = *guide_pos(); guide.moved = false;
+  }
+}
+
+// Finger moved while pressed: scroll with it. Returns true when the view changed.
+static bool guide_drag_to(float y) {
+  int before = *guide_pos();
+  if (guide.drag == GUIDE_DRAG_THUMB) {
+    guide_thumb_to(y);
+  } else if (guide.drag == GUIDE_DRAG_CONTENT) {
+    float dy = y - guide.pressY;
+    if (!guide.moved && fabsf(dy) < 4) return false;
+    guide.moved = true;
+    guide_set_pos(guide.dragPx0 - (int)dy);
+  }
+  return *guide_pos() != before;
+}
+
+static void guide_drag_end(void) {
+  if (guide.drag == GUIDE_DRAG_CONTENT && !guide.moved) guide_tap_action(guide.pressX, guide.pressY);
+  guide.drag = GUIDE_DRAG_NONE;
+}
+
 static void draw_tab_button(RectFS r, const char *label, bool active) {
-  uint32_t bg = active ? COL(40, 34, 12) : COL_BOX;
-  fill_round(r.x, r.y, r.w, r.h, 10 * u, bg);
-  fill_round(r.x + 3 * u, r.y + 3 * u, r.w - 6 * u, r.h - 6 * u, 8 * u,
-             active ? COL_GOLD : COL_BOX_BORDER2);
-  fill_round(r.x + 7 * u, r.y + 7 * u, r.w - 14 * u, r.h - 14 * u, 6 * u, bg);
-  float s = 3 * u;
-  if (label)
-    draw_text(label, r.x + r.w / 2 - text_width(label, s) / 2, UiFontCenteredY(label, ui_text_scale(s), lroundf(r.y), lroundf(r.h)), s);
+  draw_tablet(r, active, 4);
+  if (label) draw_tablet_label(r, label, active);
 }
 
 static void draw_tab_bar(float tab_h) {
-  float y = H - tab_h + 4 * u;
-  float bh = tab_h - 16 * u;
-  float sq = bh;   // square settings button on the right
-  tab_settings_r = (RectFS){W - 8 * u - sq, y, sq, bh};
-  // Natural label widths: GEAR | MAP | ITEMS, with a separate settings square.
-  float x0 = 8 * u, xr = tab_settings_r.x - 8 * u, tgap = 8 * u;
-  const char *names[] = {UI_Text(kUi_Gear), UI_Text(kUi_Map), UI_Text(kUi_Items)};
-  float widths[3], natural=0;
-  for (int i=0;i<3;i++) { widths[i]=text_width(names[i],3*u)+16; natural+=widths[i]; }
-  float spare=fmaxf(0,floorf(xr-x0-2*tgap)-natural);
-  int edge=(int)lroundf(x0);
-  RectFS *tabs[]={&tab_gear_r,&tab_map_r,&tab_items_r};
-  for (int i=0;i<3;i++) {
-    int end=i==2 ? (int)floorf(xr) : edge+(int)floorf(widths[i]+spare/3);
-    *tabs[i]=(RectFS){edge,y,end-edge,bh};
-    edge=end+(int)lroundf(tgap);
-  }
+  float top = H - tab_h;
+  fill_rect(0, top, W, 1, COL(0, 0, 0));
+  fill_round_grad(0, top + 1, W, tab_h - 1, 0, COL(42, 26, 16), COL(30, 18, 10),
+                  COL(22, 13, 7), 0, 0);
+  float y = top + 3, bh = tab_h - 6;
+  float sq = 30;   // the settings tablet on the right
+  tab_settings_r = (RectFS){W - 4 - sq, y, sq, bh};
+  // four equal tablets left of the settings cog, 3 px apart
+  float x0 = 4, xr = tab_settings_r.x - 3, tgap = 3;
+  float bw = (xr - x0 - 3 * tgap) / 4.0f;
+  tab_gear_r  = (RectFS){x0, y, bw, bh};
+  tab_map_r   = (RectFS){x0 + bw + tgap, y, bw, bh};
+  tab_items_r = (RectFS){x0 + 2 * (bw + tgap), y, bw, bh};
+  tab_guide_r = (RectFS){x0 + 3 * (bw + tgap), y, bw, bh};
   draw_tab_button(tab_gear_r, UI_Text(kUi_Gear), tab == TAB_GEAR);
   draw_tab_button(tab_map_r, UI_Text(kUi_Map), tab == TAB_MAP);
   draw_tab_button(tab_items_r, UI_Text(kUi_Items), tab == TAB_ITEMS);
+  draw_tab_button(tab_guide_r, UI_Text(kUi_Guide), tab == TAB_GUIDE);
   draw_tab_button(tab_settings_r, NULL, tab == TAB_SETTINGS);
-  draw_cog(tab_settings_r.x + tab_settings_r.w / 2, tab_settings_r.y + tab_settings_r.h / 2,
-           bh * 0.28f);
+  if (tex_ui_icons) {
+    // the 24 px cog, smoothly scaled to fit inside the tablet's edges
+    SDL_Rect src = {SS_UI_COG * SS_UI_ICON_CELL, 0, SS_UI_ICON_CELL, SS_UI_ICON_CELL};
+    SDL_FRect dst = {tab_settings_r.x + (sq - 18) / 2, y + (bh - 18) / 2, 18, 18};
+    SDL_SetTextureScaleMode(tex_ui_icons, SDL_ScaleModeLinear);
+    SDL_RenderCopyF(ss_r, tex_ui_icons, &src, &dst);
+    SDL_SetTextureScaleMode(tex_ui_icons, SDL_ScaleModeNearest);
+  } else {
+    draw_cog(tab_settings_r.x + tab_settings_r.w / 2, tab_settings_r.y + tab_settings_r.h / 2,
+             bh * 0.28f);
+  }
 }
 
 // public API
@@ -2143,7 +2919,8 @@ static void capture_bottom_hearts(int count, int size, int columns, int step,
                                  int x, int y) {
   if (!ss_is_new_3ds && ss_old_display_pixels)
     BottomHearts_Capture(&ss_worker_hearts[ss_worker_buffer], ss_r,
-      count, size, columns, step, x, y, sram8(0x6d), sram8(0x6c), sram8(0x7b) >= 1);
+      tex_heart_scratch, draw_heart, count, size, columns, step, x, y,
+      sram8(0x6d), sram8(0x6c), sram8(0x7b) >= 1);
 }
 
 static uint32_t bottom_sdl_pixel_format(void) {
@@ -2514,6 +3291,7 @@ static void draw_bottom_map_patch(void) {
   SDL_Rect clip = {(int)floorf(map_area_r.x), (int)floorf(map_area_r.y),
     (int)ceilf(map_area_r.x + map_area_r.w) - (int)floorf(map_area_r.x),
     (int)ceilf(map_area_r.y + map_area_r.h) - (int)floorf(map_area_r.y)};
+  draw_ground(clip);  // wood behind the parchment's rounded corners
   SDL_RenderSetClipRect(ss_r, &clip);
   draw_overworld(map_area_r, SS_GetLinkX(), SS_GetLinkY(), SS_GetArea());
   SDL_RenderSetClipRect(ss_r, NULL);
@@ -2540,38 +3318,12 @@ static void draw_bottom_sidebar_patch(void) {
   bool indoors = SS_IsIndoors();
   int dungeon_info = SS_GetDungeon();
   bool dungeon_mode = indoors && (dungeon_info & 0xff) != 0xff;
-  float tab_h = 84 * u;
-  float side_w = 200 * u;
-  RectFS side = {
-    W - side_w + 4 * u,
-    10 * u,
-    side_w - 14 * u,
-    H - tab_h - 14 * u,
-  };
   SDL_Rect clip = {
-    (int)side.x, (int)side.y, (int)side.w, (int)side.h,
+    (int)kStatusBar.x, (int)kStatusBar.y, (int)kStatusBar.w, (int)kStatusBar.h + 1,
   };
-
+  draw_ground(clip);
   SDL_RenderSetClipRect(ss_r, &clip);
-  SDL_Texture *background = dungeon_mode ? tex_bg_stone : tex_bg_menu;
-  int texture_width = dungeon_mode ? kSSTexStone_W : kSSTexMenu_W;
-  int texture_height = dungeon_mode ? kSSTexStone_H : kSSTexMenu_H;
-  if (dungeon_mode && tab==TAB_MAP && draw_dungeon_background(dungeon_info & 255)) {
-    // The existing sidebar clip also clips the full-screen backdrop.
-  } else if (background) {
-    float tile_width = texture_width * 2.0f;
-    float tile_height = texture_height * 2.0f;
-    for (float y = 0; y < H; y += tile_height) {
-      for (float x = 0; x < W; x += tile_width) {
-        SDL_FRect destination = {x, y, tile_width, tile_height};
-        SDL_RenderCopyF(ss_r, background, NULL, &destination);
-      }
-    }
-  } else {
-    fill_rect(side.x, side.y, side.w, side.h,
-              dungeon_mode ? COL_BG_STONE : COL_BG_MENU);
-  }
-  draw_sidebar(side.x, side.y, side.w, side.h, dungeon_mode);
+  draw_status_bar(dungeon_mode);
   SDL_RenderSetClipRect(ss_r, NULL);
 
   uint8_t *destination = ss_present_pixels[ss_worker_buffer] +
@@ -2585,11 +3337,12 @@ static void draw_bottom_sidebar_patch(void) {
 // corners and spacing are valid touch targets, not dead pixels.
 static int tab_at_position(float x, float y) {
   if (tab_gear_r.w <= 0 || tab_settings_r.w <= 0 || x < 0 || x >= W ||
-      y < tab_gear_r.y - 4 * u || y >= H)
+      y < tab_gear_r.y - 6 * u || y >= H)
     return -1;
   if (x < (tab_gear_r.x + tab_gear_r.w + tab_map_r.x) * 0.5f) return TAB_GEAR;
   if (x < (tab_map_r.x + tab_map_r.w + tab_items_r.x) * 0.5f) return TAB_MAP;
-  if (x < (tab_items_r.x + tab_items_r.w + tab_settings_r.x) * 0.5f) return TAB_ITEMS;
+  if (x < (tab_items_r.x + tab_items_r.w + tab_guide_r.x) * 0.5f) return TAB_ITEMS;
+  if (x < (tab_guide_r.x + tab_guide_r.w + tab_settings_r.x) * 0.5f) return TAB_GUIDE;
   return TAB_SETTINGS;
 }
 
@@ -2691,6 +3444,7 @@ static void apply_tap(float x, float y) {
 #endif
   if (ui_mode != MODE_GAME) {
     if (tab != TAB_SETTINGS) {
+      if (tab == TAB_GUIDE) guide_save();
       tab = TAB_SETTINGS;
       leave_settings_submenu();
       return;
@@ -2709,10 +3463,13 @@ static void apply_tap(float x, float y) {
   if (requested_tab >= 0) {
     // Content tabs select their view; contact bounce/repeated taps must not
     // toggle Items or Gear back to Map. The settings cog retains its back action.
+    int previous = tab;
     tab = requested_tab == TAB_SETTINGS && tab == TAB_SETTINGS ? TAB_MAP : requested_tab;
+    if (previous == TAB_GUIDE && tab != TAB_GUIDE) guide_save();   // remember the page
     leave_settings_submenu();
     return;
   }
+  if (tab == TAB_GUIDE) { guide_tap(x, y); return; }
 
 settings_tap:
   if (tab == TAB_SETTINGS) {
@@ -2976,7 +3733,7 @@ settings_tap:
   }
   if (tab == TAB_ITEMS && grid_cell > 0) {
     int col = (int)((x - grid_x) / grid_cell);
-    int row = (int)((y - grid_y) / grid_cell);
+    int row = (int)((y - grid_y) / grid_row_h);
     if (x >= grid_x && y >= grid_y && col >= 0 && col < (SS_GetInventorySize()==24?6:5) && row >= 0 && row <= 3) {
       int i = row * (SS_GetInventorySize()==24?6:5) + col;
       if (i < SS_GetInventorySize() && slot_owned(i)) {
@@ -3271,28 +4028,26 @@ static void draw_second_screen(int logic_frames) {
     }
   }
 
-  draw_tiled(dungeon_mode ? tex_bg_stone : tex_bg_menu,
-             dungeon_mode ? kSSTexStone_W : kSSTexMenu_W,
-             dungeon_mode ? kSSTexStone_H : kSSTexMenu_H,
-             (RectFS){0, 0, W, H},
-             dungeon_mode ? COL_BG_STONE : COL_BG_MENU);
-  if(dungeon_mode && tab==TAB_MAP)draw_dungeon_background(dungeon_info & 255);
-  float tab_h = 84 * u;
-  float side_w = 200 * u;
-  bool full_width = tab == TAB_GEAR || tab == TAB_SETTINGS;
-  map_area_r = full_width ?
-    (RectFS){10 * u, 10 * u, W - 20 * u, H - tab_h - 14 * u} :
-    (RectFS){10 * u, 10 * u, W - side_w - 14 * u, H - tab_h - 14 * u};
+  // wood ground; content on the left, X/Y/B slots on the right, then the
+  // status bar and the tab tablets along the bottom
+  draw_ground((SDL_Rect){0, 0, W, H});
+  float tab_h = 30;
+  bool full_width = tab == TAB_SETTINGS || tab == TAB_GUIDE;
+  map_area_r = full_width ? (RectFS){8, 4, W - 16, 174} : (RectFS){8, 8, 232, 170};
 
   if (tab == TAB_ITEMS)      draw_items(map_area_r);
   else if (tab == TAB_GEAR)  draw_gear(map_area_r);
   else if (tab == TAB_SETTINGS) draw_settings(map_area_r);
+  else if (tab == TAB_GUIDE) draw_guide();
   else if (dungeon_mode)     draw_dungeon(map_area_r, link_x, link_y, area & 0xFF, dungeon_info);
   else                       draw_overworld(map_area_r, link_x, link_y, area);
 
   if (!full_width)
-    draw_sidebar(W - side_w + 4 * u, 10 * u, side_w - 14 * u, H - tab_h - 14 * u, dungeon_mode);
-  if(!qol_mode)draw_tab_bar(tab_h);
+    draw_quick_slots();
+  if (!qol_mode) {
+    draw_status_bar(dungeon_mode);
+    draw_tab_bar(tab_h);
+  }
 
   present_second_screen();
 }
@@ -3370,9 +4125,32 @@ static bool ensure_second_screen_worker(void) {
   return true;
 }
 
+// GUIDE drags: the touch layer only reports presses, so follow a held contact
+// once per frame and finish the gesture on release.
+static void guide_poll_drag(void) {
+  if (guide.drag == GUIDE_DRAG_NONE) return;
+  bool changed;
+  if (tab == TAB_GUIDE && (hidKeysHeld() & KEY_TOUCH)) {
+    touchPosition tp; hidTouchRead(&tp);
+    changed = guide_drag_to((float)tp.py - (240.0f - H) * 0.5f);
+  } else {
+    guide_drag_end();
+    changed = true;
+  }
+  if (!changed) return;
+  if (!ss_is_new_3ds) {
+    ss_touch_request_ticks = svcGetSystemTick();
+    ss_touch_redraw_pending = true;
+    ss_worker_interactive = true;
+  }
+  request_bottom_redraw(kBottomRedrawFull);
+  prioritize_bottom_touch();
+}
+
 void SecondScreenSDL_BeginFrame(int logic_frames) {
   if (!ss_enabled || Platform3DS_IsSystemClosing())
     return;
+  guide_poll_drag();
   unsigned death_state=SS_GetModule();
   if((death_state&255)==0x12&&(death_state>>8)<=5)return;
   static uint32_t frame_no;
@@ -3684,7 +4462,9 @@ static void destroy_textures(void) {
   SDL_Texture **texes[] = {&tex_map[0], &tex_map[1], &tex_icons, &tex_glyphs,
                            &tex_letters, &tex_native_font, &tex_native_font_large, &tex_native_font_medium, &tex_native_sprites, &tex_native_cog, &tex_face, &tex_floor, &tex_mapicons,
                            &tex_bg_menu, &tex_bg_parch, &tex_bg_stone, &tex_dungeon_bg,
-                           &tex_triforce,&tex_menu_purple};
+                           &tex_triforce,&tex_menu_purple,
+                           &tex_bg_wood, &tex_ui_icons, &tex_heart_scratch,
+                           &ui_font[FONT_LARGE].tex, &ui_font[FONT_SMALL].tex, &tex_guide_font};
   for (size_t i = 0; i < sizeof(texes) / sizeof(texes[0]); i++) {
     if (*texes[i]) SDL_DestroyTexture(*texes[i]);
     *texes[i] = NULL;

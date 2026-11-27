@@ -21,6 +21,7 @@ enum UiString {
   // bottom-screen tabs and panels
   kUi_Gear, kUi_Map, kUi_Items, kUi_Dungeon,
   kUi_Bottles, kUi_Pendants, kUi_Crystals,
+  kUi_Equipment, kUi_HeartPieces, kUi_Guide, kUi_Contents, kUi_Read,
   // settings
   kUi_Settings, kUi_Screen, kUi_TurboSpeed, kUi_Developer, kUi_Update,
   kUi_Restart, kUi_Language, kUi_Back, kUi_Off, kUi_On, kUi_Open, kUi_Cancel,

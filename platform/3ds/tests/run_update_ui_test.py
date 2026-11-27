@@ -119,6 +119,7 @@ int SS_GetInventorySlot(int slot){
  return level>0?(kind<<8)|(level>7?7:level):-1;
 }
 int SS_GetEquippedSlot(void){return 0;}
+int SS_GetEquippedSlotX(void){return -1;}
 void SS_RequestRestart(void){restarts++;}
 void SS_EquipSlot(int v){} void SS_SetWidescreen(bool b){}
 static void touch_expect(RectFS r,bool changed){

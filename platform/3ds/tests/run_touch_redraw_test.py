@@ -73,6 +73,8 @@ static int SS_GetArea(void) { return area; }
 static int SS_GetDungeon(void) { return 0; }
 static bool SS_IsIndoors(void) { return module == 7; }
 static int SS_GetEquippedSlot(void) { return 0; }
+static int SS_GetEquippedSlotX(void) { return -1; }
+static void guide_poll_drag(void) {}
 static bool SS_GetMirrorPortal(int *p) { (void)p; return false; }
 static int SS_GetLinkX(void) { return 0; }
 static int SS_GetLinkY(void) { return 0; }

@@ -1,5 +1,6 @@
-// Compare the retained layer with actual draw_sidebar output, including its
-// background, square equipment box and adaptive native heart geometry.
+// Compare the retained layer with actual draw_status_bar output: wood ground,
+// plaque, soft-edged 11 px hearts in one or two rows, magic and counters, on
+// an RGB565 target and on the 3DS's RGBA8888 window format read back as RGB565.
 #include <SDL.h>
 #include <assert.h>
 #include <stdint.h>
@@ -17,92 +18,65 @@ static const Platform3DSHardwareProfile *Platform3DS_GetHardwareProfile(void) { 
 #include "src/platform/linux/second_screen_sdl.c"
 int SS_GetEquippedSlot(void) { return 0; }
 int SS_GetInventorySlot(int slot) { return -1; }
+int SS_GetEquippedSlotX(void) { return -1; }
 void SS_ReadSram(uint8_t *out, int n) { memset(out, 0, n); }
 static void capture_bottom_hearts(int count, int size, int columns, int step, int x, int y) {
   if (capture_enabled)
-    BottomHearts_Capture(&captured, ss_r, count, size, columns, step, x, y,
-                        sram8(0x6d), sram8(0x6c), sram8(0x7b) >= 1);
+    BottomHearts_Capture(&captured, ss_r, tex_heart_scratch, draw_heart, count, size,
+                        columns, step, x, y, sram8(0x6d), sram8(0x6c), sram8(0x7b) >= 1);
 }
-static void Draw(bool dungeon) {
-  draw_tiled(dungeon ? tex_bg_stone : tex_bg_menu,
-    dungeon ? kSSTexStone_W : kSSTexMenu_W,
-    dungeon ? kSSTexStone_H : kSSTexMenu_H,
-    (RectFS){0,0,320,240}, COL_BG_MENU);
-  draw_sidebar(222,5,93,191,dungeon);
+static void Draw(bool dungeon, uint16_t *out) {
+  draw_ground((SDL_Rect){0, 176, 320, 34});  // the ground under and around the bar
+  draw_status_bar(dungeon);
   SDL_RenderFlush(ss_r);
+  assert(SDL_RenderReadPixels(ss_r, NULL, SDL_PIXELFORMAT_RGB565, out, 640) == 0);
 }
 int main(void) {
   assert(SDL_Init(0)==0);
-  SDL_Surface *surface=SDL_CreateRGBSurfaceWithFormat(0,320,240,16,SDL_PIXELFORMAT_RGB565);
-  assert(surface);ss_r=SDL_CreateSoftwareRenderer(surface);assert(ss_r);
-  W=320;H=240;u=.5f;
-  tex_bg_menu=make_tex(kSSTexMenu_W,kSSTexMenu_H,kSSTexMenu,false);
-  tex_bg_stone=make_tex(kSSTexStone_W,kSSTexStone_H,kSSTexStone,false);
-  // A synthetic atlas supplies varied palette colors without a private ROM;
-  // authored silhouettes are checked independently below.
-  uint32_t sheet[SS_GLYPH_COLS*8*((kGlyphCount+kGlyphCols-1)/kGlyphCols)*8];
-  for(unsigned i=0;i<sizeof(sheet)/sizeof(*sheet);i++)
-    sheet[i]=(i%5==0) ? 0 : 0xff000000u|((i*7919u)&0xffffff);
-  tex_glyphs=make_tex(SS_GLYPH_COLS*8,((kGlyphCount+kGlyphCols-1)/kGlyphCols)*8,sheet,true);
-  const int cells[]={SS_GLYPH_HEART_EMPTY,SS_GLYPH_HEART_HALF,SS_GLYPH_HEART_FULL};
-  NativeHearts_LoadColors(sheet,SS_GLYPH_COLS*8,cells,SS_GLYPH_COLS);
-  // Every authored shape is symmetric, with identical outlines at all health states.
-  for(unsigned n=0;n<sizeof(kNativeHeartSizes)/sizeof(*kNativeHeartSizes);n++) {
-    int size=kNativeHeartSizes[n];
-    for(int y=0;y<size;y++)for(int x=0;x<size;x++) {
-      assert(NativeHearts_Pixel(size,x,y,2)==NativeHearts_Pixel(size,size-1-x,y,2));
-      for(int state=0;state<3;state++)assert(((NativeHearts_Pixel(size,x,y,state)>>24)!=0)==NativeHearts_Mask(size,x,y));
-    }
-  }
-  uint8_t actual[320*240*2];
+  static uint16_t actual[320*240], expected[320*240];
   unsigned cases=0;
-  for(int dungeon=0;dungeon<2;dungeon++) for(int half=0;half<2;half++) for(int cap=1;cap<=20;cap++) {
-    memset(sram,0,sizeof(sram));sram[0x6c]=cap*8;sram[0x6d]=cap*8;sram[0x7b]=half;
-    capture_enabled=true;Draw(dungeon);assert(captured.valid);capture_enabled=false;
-    // Independent packing oracle: no larger integer heart fits this life area.
-    for(int columns=1;columns<=cap;columns++)for(int size=1;size<=16;size++) {
-      int rows=(cap+columns-1)/columns;
-      if(columns*size+columns-1<=91&&rows*size+rows-1<=22)
-        assert(size<=captured.size);
-    }
-    for(int i=0;i<cap;i++) {
-      SDL_Rect a=captured.rect[i];
-      assert(a.x>=223&&a.x+a.w<=314&&a.y>=17&&a.y+a.h<=39);
-      for(int j=0;j<i;j++){SDL_Rect b=captured.rect[j];assert(a.x>=b.x+b.w||b.x>=a.x+a.w||a.y>=b.y+b.h||b.y>=a.y+a.h);}
-    }
-    for(int i=1;i<cap;i++)if(captured.rect[i].y!=captured.rect[i-1].y)
-      assert(captured.rect[i].x==captured.rect[0].x);
-    assert(captured.size<=16);
-    int columns=92/(captured.size+1);if(columns>10)columns=10;if(columns>cap)columns=cap;
-    int width=columns*captured.size+columns-1;
-    int origin=223+(cap<=columns?(91-width)/2:0);
-    assert(captured.rect[0].x==origin);
-    for(int i=0;i<cap;i++) {
-      assert(captured.rect[i].x==origin+(i%columns)*(captured.size+1));
-      assert(captured.rect[i].y==captured.rect[0].y+(i/columns)*(captured.size+1));
-    }
-    memcpy(actual,surface->pixels,sizeof(actual));
-    // Damage down to zero, then healing up to capacity, including sub-half-heart
-    // changes which must not touch any pixel or trigger an upload.
-    for(int t=0;t<=cap*16;t++) {
-      int health=t<=cap*8 ? cap*8-t : t-cap*8;
-      int changed=BottomHearts_Apply(&captured,actual,640,health);
-      assert(changed<=1);
-      sram[0x6d]=health;Draw(dungeon);
-      if(memcmp(actual,surface->pixels,sizeof(actual))) {
-        for(int i=0;i<320*240;i++) if(((uint16_t*)actual)[i]!=((uint16_t*)surface->pixels)[i]) {
-          fprintf(stderr,"mismatch cap=%d half=%d dungeon=%d health=%d x=%d y=%d actual=%04x expected=%04x\n",cap,half,dungeon,health,i%320,i/320,((uint16_t*)actual)[i],((uint16_t*)surface->pixels)[i]);break;
+  const Uint32 formats[2]={SDL_PIXELFORMAT_RGB565,SDL_PIXELFORMAT_RGBA8888};
+  for(int f=0;f<2;f++) {
+    SDL_Surface *surface=SDL_CreateRGBSurfaceWithFormat(0,320,240,f?32:16,formats[f]);
+    assert(surface);ss_r=SDL_CreateSoftwareRenderer(surface);assert(ss_r);
+    W=320;H=240;u=.5f;
+    // The production art: baked wood, chrome icons and label font.
+    tex_bg_wood=make_tex(kSSTexWood_W,kSSTexWood_H,kSSTexWood,false);
+    tex_ui_icons=make_tex(kSSUiIcons_W,kSSUiIcons_H,kSSUiIcons,true);
+    ui_font[FONT_LARGE].tex=make_tex(kSSUiFontLarge_W,kSSUiFontLarge_H,kSSUiFontLarge,true);
+    ui_font[FONT_SMALL].tex=make_tex(kSSUiFontSmall_W,kSSUiFontSmall_H,kSSUiFontSmall,true);
+    tex_heart_scratch=SDL_CreateTexture(ss_r,SDL_PIXELFORMAT_ARGB8888,SDL_TEXTUREACCESS_STATIC,12,12);
+    assert(tex_bg_wood&&tex_ui_icons&&tex_heart_scratch);
+    SDL_SetTextureBlendMode(tex_heart_scratch,SDL_BLENDMODE_NONE);
+    for(int dungeon=0;dungeon<2;dungeon++) for(int half=0;half<2;half++) for(int cap=1;cap<=20;cap++) {
+      memset(sram,0,sizeof(sram));sram[0x6c]=cap*8;sram[0x6d]=cap*8;sram[0x7b]=half;
+      sram[0x6e]=64;sram[0x6f]=dungeon?3:0xff;sram[0x62]=0x37;sram[0x43]=12;sram[0x77]=30;
+      capture_enabled=true;Draw(dungeon,actual);assert(captured.valid);capture_enabled=false;
+      // Capturing leaves the frame exactly as an uncaptured draw.
+      Draw(dungeon,expected);assert(!memcmp(actual,expected,sizeof(actual)));
+      // Damage down to zero, then healing up to capacity, including sub-half-heart
+      // changes which must not touch any pixel or trigger an upload.
+      for(int t=0;t<=cap*16;t++) {
+        int health=t<=cap*8 ? cap*8-t : t-cap*8;
+        int changed=BottomHearts_Apply(&captured,(uint8_t*)actual,640,health);
+        assert(changed<=1);
+        sram[0x6d]=health;Draw(dungeon,expected);
+        if(memcmp(actual,expected,sizeof(actual))) {
+          for(int i=0;i<320*240;i++) if(actual[i]!=expected[i]) {
+            fprintf(stderr,"mismatch format=%d cap=%d half=%d dungeon=%d health=%d x=%d y=%d actual=%04x expected=%04x\n",f,cap,half,dungeon,health,i%320,i/320,actual[i],expected[i]);break;
+          }
+          return 1;
         }
-        return 1;
+        cases++;
       }
-      cases++;
+      // A large change is bounded by the capacity (maximum 20 cells).
+      assert(BottomHearts_Apply(&captured,(uint8_t*)actual,640,0)<=20);
+      sram[0x6d]=0;Draw(dungeon,expected);assert(!memcmp(actual,expected,sizeof(actual)));
     }
-    // A large change is bounded by the capacity (maximum 20 cells).
-    assert(BottomHearts_Apply(&captured,actual,640,0)<=20);
-    sram[0x6d]=0;Draw(dungeon);assert(!memcmp(actual,surface->pixels,sizeof(actual)));
+    captured.valid=false;assert(!BottomHearts_Apply(&captured,(uint8_t*)actual,640,100));
+    destroy_textures();
+    SDL_DestroyRenderer(ss_r);SDL_FreeSurface(surface);
   }
-  captured.valid=false;assert(!BottomHearts_Apply(&captured,actual,640,100));
-  SDL_DestroyTexture(tex_glyphs);SDL_DestroyTexture(tex_bg_menu);SDL_DestroyTexture(tex_bg_stone);
-  SDL_DestroyRenderer(ss_r);SDL_FreeSurface(surface);SDL_Quit();
-  printf("PASS %u full-screen pixel comparisons: damage/healing, 1-20 hearts, half magic, both backgrounds, capped 8-16px glyphs; centered single row and left-aligned full first row; at most one cell per half-heart step\n",cases);
+  SDL_Quit();
+  printf("PASS %u full-screen pixel comparisons: damage/healing, 1-20 hearts in one or two rows, half magic, keys, RGB565 and RGBA8888 targets; at most one cell per half-heart step\n",cases);
 }

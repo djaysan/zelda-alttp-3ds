@@ -10,6 +10,7 @@ static const Platform3DSHardwareProfile *Platform3DS_GetHardwareProfile(void) {
 #include "src/platform/linux/second_screen_sdl.c"
 static int equipped = 1;
 int SS_GetEquippedSlot(void) { return equipped; }
+int SS_GetEquippedSlotX(void) { return -1; }
 void SS_ReadSram(uint8_t *out, int n) { memset(out, 0, n); }
 
 static uint32_t ReadPixel(SDL_Surface *s, int x, int y) {

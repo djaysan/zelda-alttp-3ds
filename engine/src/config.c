@@ -513,7 +513,10 @@ static bool HandleIniConfig(int section, const char *key, char *value) {
     } else if (StringEqualsNoCase(key, "SecondScreenXItemRing") ||
                StringEqualsNoCase(key, "SecondScreenSwap") ||
                StringEqualsNoCase(key, "SecondScreenCrt") ||
-               StringEqualsNoCase(key, "MenuLanguage")) {
+               StringEqualsNoCase(key, "MenuLanguage") ||
+               StringEqualsNoCase(key, "GuideLine") ||
+               StringEqualsNoCase(key, "GuideView") ||
+               StringEqualsNoCase(key, "GuideChapter")) {
       return true;  // read by the second-screen UI only, the engine ignores it
     } else if (StringEqualsNoCase(key, "WideEdgeMode")) {
       // Auto and FixedCamera: the fixed camera; Standard: the side bands stop

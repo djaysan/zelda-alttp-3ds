@@ -8,6 +8,11 @@
   ledges, cliff faces and stairs give the ground its height, statues, trees and walls
   stand up from their own base as one piece, and sprites stand on the ground under
   their feet. The solve runs on the system core.
+- Bottom screen in the style of A Link Between Worlds: wood frame, parchment maps,
+  gold X/Y/B slots, stone tabs and a status bar with hearts, magic, rupees, bombs,
+  arrows and keys. The settings menus use the same stone rows.
+- GUIDE tab: a walkthrough from `sdmc:/3ds/Zelda 3DS/guide.txt` with chapter and
+  place buttons, drag scrolling and the reading position saved per profile.
 
 ## v4.2-E2
 

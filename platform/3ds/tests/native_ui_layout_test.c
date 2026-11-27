@@ -102,6 +102,7 @@ int SS_GetInventorySlot(int slot){
  return level>0?(kind<<8)|(level>7?7:level):-1;
 }
 int SS_GetEquippedSlot(void){return 1;}
+int SS_GetEquippedSlotX(void){return -1;}
 void SS_Set3DSDisplayMode(int v){(void)v;}
 void SS_Set3DSWideEdgeMode(int v){(void)v;}
 void SS_SetHudHidden(bool v){(void)v;}
@@ -144,17 +145,17 @@ static void bounds(RectFS r,RectFS container){
 }
 static void begin(const char *name){scene=name;text_count=0;SDL_RenderSetClipRect(ss_r,NULL);set_color(COL(8,8,8));SDL_RenderClear(ss_r);draw_tiled(tex_bg_menu,kSSTexMenu_W,kSSTexMenu_H,(RectFS){0,0,W,H},COL_BG_MENU);}
 static void save(SDL_Surface *surface,const char *out,const char *name,bool footer){
- if(footer)draw_tab_bar(42);
+ if(footer)draw_tab_bar(30);
  SDL_RenderFlush(ss_r);
  char path[1024];snprintf(path,sizeof(path),"%s/%s-%s-%s.bmp",out,UI_LanguageCode(scene_lang),name,new_model?"new":"old");
  assert(SDL_SaveBMP(surface,path)==0);captures++;
 }
 static void verify_tabs(void){
- RectFS strip={0,198,320,42};RectFS *tabs[]={&tab_gear_r,&tab_map_r,&tab_items_r,&tab_settings_r};
- int ids[]={kUi_Gear,kUi_Map,kUi_Items};
- for(int i=0;i<4;i++){bounds(*tabs[i],strip);if(i)assert(tabs[i]->x>=tabs[i-1]->x+tabs[i-1]->w);if(i<3)assert(text_width(UI_Text(ids[i]),2)+12<=tabs[i]->w);}
+ RectFS strip={0,210,320,30};RectFS *tabs[]={&tab_gear_r,&tab_map_r,&tab_items_r,&tab_guide_r,&tab_settings_r};
+ int ids[]={kUi_Gear,kUi_Map,kUi_Items,kUi_Guide};
+ for(int i=0;i<5;i++){bounds(*tabs[i],strip);if(i)assert(tabs[i]->x>=tabs[i-1]->x+tabs[i-1]->w);if(i<4)assert(ui_text_width(UI_Text(ids[i]),FONT_LARGE,1)+8<=tabs[i]->w);}
  // Every border, gap and strip edge routes to its closest visible button.
- for(int y=198;y<240;y++)for(int x=0;x<320;x++)assert(tab_at_position(x,y)>=0);
+ for(int y=210;y<240;y++)for(int x=0;x<320;x++)assert(tab_at_position(x,y)>=0);
 }
 static void fill_inventory(void){
  memset(sram,0,sizeof(sram));for(int i=0;i<20;i++)sram[0x40+i]=kSS_ItemMaxLevel[i];
