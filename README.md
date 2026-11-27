@@ -6,6 +6,13 @@
 </p>
 
 <p align="center">
+  <strong>This is djaysan's fork.</strong> Esteban's v4.2 with stereoscopic 3D on Old 3DS,<br>
+  a bottom screen in the style of A Link Between Worlds and a walkthrough tab.
+  <a href="#this-fork">See what it adds</a>.
+</p>
+
+<p align="center">
+  <a href="#this-fork">This fork</a> ·
   <a href="#download-and-installation">Download</a> ·
   <a href="#features">Features</a> ·
   <a href="#documentation">Documentation</a> ·
@@ -21,7 +28,7 @@
 </p>
 
 <p align="center">
-  <img width="1200" alt="alttp" src="docs/images/showcase-rounded.webp" />
+  <img width="1200" alt="alttp" src="docs/images/showcase-albw.webp" />
 </p>
 
 <p align="center">
@@ -53,6 +60,89 @@ The development version supports nine languages, character mods, a native random
 fifteen quality-of-life options.
 See [development and build boundaries](docs/development.md) for source organization
 and the disabled developer scenarios.
+
+## This fork
+
+Everything in [EstebanPdN/zelda-alttp-3ds](https://github.com/EstebanPdN/zelda-alttp-3ds)
+v4.2 (widescreen, languages, randomizer, quality-of-life options), plus:
+
+- **Stereoscopic 3D** on Old 3DS and Old 3DS XL. This part is offered upstream
+  in [pull request #52](https://github.com/EstebanPdN/zelda-alttp-3ds/pull/52).
+- **A bottom screen in the style of A Link Between Worlds:** wood frame,
+  parchment maps, gold X/Y/B slots, stone tabs and a status bar with hearts,
+  magic, rupees, bombs, arrows and keys. The settings menus use the same stone
+  rows. Menus keep all 9 of Esteban's languages.
+- **A GUIDE tab** that shows your own walkthrough on the bottom screen.
+
+There are no release builds of this fork. The downloads below are Esteban's
+releases, which don't include these changes. To play this version, build it
+yourself (see [Building](#building)).
+
+### Screens
+
+<table>
+  <tr>
+    <td width="50%" align="center"><img src="docs/images/screens/bottom-map.png" width="320" alt="Overworld map on a parchment scroll beside the X, Y and B item slots"><br><sub>Overworld map</sub></td>
+    <td width="50%" align="center"><img src="docs/images/screens/bottom-dungeon.png" width="320" alt="Eastern Palace map with floor tabs and the current room in gold"><br><sub>Dungeon map</sub></td>
+  </tr>
+  <tr>
+    <td width="50%" align="center"><img src="docs/images/screens/bottom-items.png" width="320" alt="Item grid with the equipped item ringed in gold"><br><sub>Items: tap one to equip it</sub></td>
+    <td width="50%" align="center"><img src="docs/images/screens/bottom-gear.png" width="320" alt="Equipment, bottles, pendants, crystals and heart pieces"><br><sub>Gear</sub></td>
+  </tr>
+</table>
+
+### Stereoscopic 3D
+
+<p align="center">
+  <img src="docs/images/screens/3d-links-house.gif" width="380" alt="Link's house: the plateau, its cliffs and Link at different depths, flipping between the left and right eye">
+  <img src="docs/images/screens/3d-pyramid.gif" width="380" alt="Dark World pyramid: statues standing up from the ground in 3D, flipping between the left and right eye">
+</p>
+<p align="center"><sub>Left and right eye from console dumps of an earlier build with terrain depth on. The depth is exaggerated so it shows on a flat screen.</sub></p>
+
+3D works on Old 3DS and Old 3DS XL, where the PICA200 GPU draws each frame
+twice. New 3DS and 2DS stay in 2D.
+
+1. Open Settings > Screen and set **3D DEPTH** to LOW, MID or HIGH.
+2. Raise the 3D slider.
+
+The HUD stays on the screen plane, and depth comes from the order of the SNES
+layers. `Stereo3DTerrain = 1` in `zelda3.ini` turns on terrain depth instead:
+the game's collision data gives ledges, cliffs and stairs their height. It is
+experimental and still shows glitches in places.
+
+On an Old 3DS XL outdoors, this build runs at 50 fps in 2D and 35 fps with 3D on.
+
+<p align="center"><img src="docs/images/screens/bottom-settings-screen.png" width="320" alt="Screen settings with the 3D DEPTH row set to MID"><br><sub>Settings > Screen > 3D DEPTH</sub></p>
+
+### Walkthrough on the bottom screen
+
+The GUIDE tab reads `sdmc:/3ds/Zelda 3DS/guide.txt`. No walkthrough is
+included, because guides belong to their authors. Make your own copy from a
+plain-text GameFAQs walkthrough:
+
+```sh
+python3 tools/secondscreen/make_guide.py FAQ.txt guide.txt --author "Devin Morgan" --no-toc Overworld
+```
+
+Copy `guide.txt` to `sdmc:/3ds/Zelda 3DS/`, next to your ROM. The converter
+was built and tested with Devin Morgan's FAQ/Walkthrough. Other walkthroughs
+whose chapter headings look like `-= 5. Walkthrough -=` should also work. The
+guide text itself is shown as plain ASCII.
+
+- **CONTENTS** lists the chapters. Tap one for its places, then tap a place to
+  jump there.
+- Drag the text to scroll, tap the upper or lower half to turn a page, or drag
+  the scrollbar.
+- Your reading position is saved per profile.
+
+<table>
+  <tr>
+    <td width="33%" align="center"><img src="docs/images/screens/bottom-guide-chapters.png" width="260" alt="Guide contents with chapter buttons"><br><sub>Chapters</sub></td>
+    <td width="33%" align="center"><img src="docs/images/screens/bottom-guide-places.png" width="260" alt="A chapter's places in a two-column grid of buttons"><br><sub>Places</sub></td>
+    <td width="33%" align="center"><img src="docs/images/screens/bottom-guide-reading.png" width="260" alt="Walkthrough text on a parchment page with a scrollbar"><br><sub>Reading</sub></td>
+  </tr>
+</table>
+<p align="center"><sub>Walkthrough text in the screenshots: Devin Morgan's FAQ/Walkthrough from GameFAQs.</sub></p>
 
 ## Features
 
