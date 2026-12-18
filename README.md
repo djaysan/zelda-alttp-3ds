@@ -78,6 +78,8 @@ There are no release builds of this fork. The downloads below are Esteban's
 releases, which don't include these changes. To play this version, build it
 yourself (see [Building](#building)).
 
+More 3DS, DS and handheld projects and guides on [RetroModLab](https://www.retromodlab.com).
+
 ### Screens
 
 <table>
